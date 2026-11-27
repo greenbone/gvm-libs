@@ -111,6 +111,9 @@ typedef struct
                               ///< if present.
 
   gvm_http_t *http; ///< The HTTP request (easy handle wrapper).
+
+  int retry_after; ///< Retry-After delay in seconds, capped at G_MAXINT;
+                   ///< zero if absent, invalid, elapsed, or unavailable.
 } gvm_http_response_t;
 
 void
