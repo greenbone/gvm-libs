@@ -317,7 +317,7 @@ gvm_scan_cluster_instance_list_free ( gvm_scan_cluster_instance_list_t *list)
   for (int i = 0; i < list->count; i++)
     gvm_scan_cluster_instance_free (list->instances[i]);
   g_free (list->instances);
-  g_free (list->cursor);
+  g_free (list->next_url);
 
   g_free (list);
 }
@@ -510,11 +510,255 @@ gvm_scan_node_manager_check_http_response (const char *caller_name,
 }
 
 /**
+ * @brief Parse an instance page, retaining order and pagination links.
+ *
+ * @param[in] json The JSON object describing the instance page.
+ *
+ * @return The instance list, or NULL if the page is invalid. The returned list
+ *         must be freed with gvm_scan_cluster_instance_list_free().
+ */
+static gvm_scan_cluster_instance_list_t *
+gvm_scan_cluster_instance_list_from_cjson (cJSON *json)
+{
+  cJSON *data = cJSON_GetObjectItemCaseSensitive (json, "data");
+  cJSON *links = cJSON_GetObjectItemCaseSensitive (json, "_links");
+  cJSON *self = cJSON_GetObjectItemCaseSensitive (links, "self");
+  cJSON *next = cJSON_GetObjectItemCaseSensitive (links, "next");
+  if (!cJSON_IsArray (data) || !cJSON_IsObject (links) || !cJSON_IsObject (self)
+      || (next && !cJSON_IsObject (next)))
+    return NULL;
+
+  const gchar *self_href = gvm_json_obj_str (self, "href");
+  const gchar *next_href = gvm_json_obj_str (next, "href");
+  if ((cJSON_HasObjectItem (self, "href") && !self_href)
+      || (cJSON_HasObjectItem (next, "href") && !next_href))
+    return NULL;
+
+  gvm_scan_cluster_instance_list_t *list = g_malloc0 (sizeof (*list));
+  list->next_url = g_strdup (next_href);
+
+  list->instances =
+    g_new0 (gvm_scan_cluster_instance_t *, cJSON_GetArraySize (data));
+  cJSON *item;
+  cJSON_ArrayForEach (item, data)
+  {
+    if (!cJSON_IsObject (item))
+      {
+        gvm_scan_cluster_instance_list_free (list);
+        return NULL;
+      }
+    list->instances[list->count++] =
+      gvm_scan_cluster_instance_from_cjson (item);
+  }
+  return list;
+}
+
+/**
+ * @brief Fetch and decode an instance page through the shared HTTP handling.
+ *
+ * @param[in] conn The node manager connector.
+ * @param[in] url  The complete instance page URL to request.
+ *
+ * @return The node manager response containing an instance list on success,
+ *         or an error. It must be freed with
+ *         gvm_scan_node_manager_response_free().
+ */
+static gvm_scan_node_manager_response_t *
+gvm_scan_node_manager_request_instance_list (
+  gvm_scan_node_manager_connector_t conn, const char *url)
+{
+  gvm_scan_node_manager_response_t *resp =
+    gvm_scan_node_manager_response_new ();
+  cJSON *json = NULL;
+  gvm_http_response_t *http =
+    gvm_scan_node_manager_send_http_request (conn, GET, url, NULL, NULL);
+  if (gvm_scan_node_manager_check_http_response (__func__, http, resp, &json)
+      == GVM_SCAN_NODE_MANAGER_OK)
+    {
+      gvm_scan_cluster_instance_list_t *list = NULL;
+      if (resp->http_status == 200)
+        list = gvm_scan_cluster_instance_list_from_cjson (json);
+      if (list)
+        {
+          resp->data_type = GVM_SCAN_NODE_MANAGER_DATA_TYPE_INSTANCE_LIST;
+          resp->data.instance_list = list;
+        }
+      else
+        resp->error = GVM_SCAN_NODE_MANAGER_INVALID_RESPONSE;
+    }
+  cJSON_Delete (json);
+  gvm_http_response_free (http);
+  return resp;
+}
+
+/**
+ * @brief Build the collection URL, allowing a base URL ending in a slash.
+ *
+ * @param[in] base_url The node manager's base URL.
+ *
+ * @return The collection URL. It must be freed with g_string_free().
+ */
+static GString *
+gvm_scan_node_manager_instance_collection_url (const char *base_url)
+{
+  GString *url = g_string_new (base_url);
+  while (url->len && url->str[url->len - 1] == '/')
+    g_string_truncate (url, url->len - 1);
+  g_string_append (url, "/v1/instances");
+  return url;
+}
+
+/**
+ * @brief Get one page of instances for the authenticated license.
+ *
+ * Instances retain the server's ordering. Follow the returned next_url with
+ * gvm_scan_node_manager_get_instances_next() to continue the traversal.
+ *
+ * @param[in] conn   The node manager connector.
+ * @param[in] limit  Requested page size, or 0 for the server default (50).
+ *                   Maximum enforced by the server; negative values invalid.
+ * @param[in] state  Instance state filter, or UNDEFINED to omit it.
+ * @param[in] type   Instance type filter, or UNDEFINED to omit it.
+ *
+ * @return The node manager response containing INSTANCE_LIST data on success,
+ *         or an error. Free the response, its instances, and pagination strings
+ *         with gvm_scan_node_manager_response_free().
+ */
+gvm_scan_node_manager_response_t *
+gvm_scan_node_manager_get_instances (gvm_scan_node_manager_connector_t conn,
+                                     int limit,
+                                     gvm_scan_cluster_instance_state_t state,
+                                     gvm_scan_cluster_instance_type_t type)
+{
+  if (!conn || !conn->base_url || !*conn->base_url || limit < 0
+      || state < GVM_SCAN_CLUSTER_INSTANCE_STATE_UNDEFINED
+      || state > GVM_SCAN_CLUSTER_INSTANCE_STATE_COMPLETED
+      || type < GVM_SCAN_CLUSTER_INSTANCE_TYPE_UNDEFINED
+      || type > GVM_SCAN_CLUSTER_INSTANCE_TYPE_INFRASTRUCTURE)
+    {
+      gvm_scan_node_manager_response_t *resp =
+        gvm_scan_node_manager_response_new ();
+      resp->error = GVM_SCAN_NODE_MANAGER_INVALID_VALUE;
+      return resp;
+    }
+
+  GString *url = gvm_scan_node_manager_instance_collection_url (conn->base_url);
+  GPtrArray *params = g_ptr_array_new_with_free_func (g_free);
+  if (limit)
+    g_ptr_array_add (params, g_strdup_printf ("limit=%d", limit));
+  if (state != GVM_SCAN_CLUSTER_INSTANCE_STATE_UNDEFINED)
+    g_ptr_array_add (
+      params, g_strdup_printf ("state=%s",
+                               gvm_scan_cluster_instance_state_to_str (state)));
+  if (type != GVM_SCAN_CLUSTER_INSTANCE_TYPE_UNDEFINED)
+    g_ptr_array_add (
+      params, g_strdup_printf ("instanceType=%s",
+                               gvm_scan_cluster_instance_type_to_str (type)));
+  g_ptr_array_add (params, NULL);
+
+  gchar *query = g_strjoinv ("&", (gchar **) params->pdata);
+  if (*query)
+    g_string_append_printf (url, "?%s", query);
+  g_free (query);
+  g_ptr_array_unref (params);
+
+  gvm_scan_node_manager_response_t *resp =
+    gvm_scan_node_manager_request_instance_list (conn, url->str);
+  g_string_free (url, TRUE);
+  return resp;
+}
+
+/**
+ * @brief Compare the scheme, host, and effective port of two URLs.
+ *
+ * @param[in] base_url The parsed base URL.
+ * @param[in] url      The parsed URL to compare with the base URL.
+ *
+ * @return TRUE if both URLs have the same origin, or FALSE if they differ or
+ *         their origin components cannot be read.
+ */
+static gboolean
+gvm_scan_node_manager_urls_same_origin (CURLU *base_url, CURLU *url)
+{
+  if (!base_url || !url)
+    return FALSE;
+
+  const CURLUPart parts[] = {CURLUPART_SCHEME, CURLUPART_HOST, CURLUPART_PORT};
+  for (guint i = 0; i < G_N_ELEMENTS (parts); i++)
+    {
+      gchar *base_part = NULL, *url_part = NULL;
+      gboolean equal =
+        curl_url_get (base_url, parts[i], &base_part, CURLU_DEFAULT_PORT)
+          == CURLUE_OK
+        && curl_url_get (url, parts[i], &url_part, CURLU_DEFAULT_PORT)
+             == CURLUE_OK
+        && g_ascii_strcasecmp (base_part, url_part) == 0;
+      curl_free (base_part);
+      curl_free (url_part);
+      if (!equal)
+        return FALSE;
+    }
+  return TRUE;
+}
+
+/**
+ * @brief Follow an instance page's next link, preserving its query string.
+ *
+ * Relative or absolute links must resolve to the configured server's origin.
+ * No filters or limits are added; the link carries the continuation parameters.
+ *
+ * @param[in] conn The node manager connector.
+ * @param[in] next The next_url from the previous response's instance list.
+ *
+ * @return The node manager response containing INSTANCE_LIST data on success,
+ *         or an error. It must be freed with
+ *         gvm_scan_node_manager_response_free().
+ */
+gvm_scan_node_manager_response_t *
+gvm_scan_node_manager_get_instances_next (
+  gvm_scan_node_manager_connector_t conn, const char *next)
+{
+  gchar *request_url = NULL;
+  CURLU *base_url = NULL;
+  CURLU *parsed_next_url = curl_url ();
+  gboolean valid = conn && conn->base_url && next && *next && parsed_next_url;
+  if (valid)
+    {
+      GString *base =
+        gvm_scan_node_manager_instance_collection_url (conn->base_url);
+      valid = curl_url_set (parsed_next_url, CURLUPART_URL, base->str, 0) == CURLUE_OK;
+      g_string_free (base, TRUE);
+    }
+  if (valid)
+    {
+      base_url = curl_url_dup (parsed_next_url);
+      valid = base_url
+              && curl_url_set (parsed_next_url, CURLUPART_URL, next, 0) == CURLUE_OK
+              && gvm_scan_node_manager_urls_same_origin (base_url, parsed_next_url);
+    }
+  if (valid)
+    valid = curl_url_get (parsed_next_url, CURLUPART_URL, &request_url, 0) == CURLUE_OK;
+
+  gvm_scan_node_manager_response_t *resp;
+  if (valid)
+    resp = gvm_scan_node_manager_request_instance_list (conn, request_url);
+  else
+    {
+      resp = gvm_scan_node_manager_response_new ();
+      resp->error = GVM_SCAN_NODE_MANAGER_INVALID_VALUE;
+    }
+  curl_url_cleanup (base_url);
+  curl_free (request_url);
+  curl_url_cleanup (parsed_next_url);
+  return resp;
+}
+
+/**
  * @brief Get an scan instance from the node manager given its ID.
- * 
+ *
  * @param[in] conn The node manager connector.
  * @param[in] id   The ID of the instance to get.
- * 
+ *
  * @return The node manager response containing instance info on success.
  */
 gvm_scan_node_manager_response_t *

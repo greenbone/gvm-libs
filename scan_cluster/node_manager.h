@@ -117,7 +117,7 @@ typedef enum {
 typedef struct {
   int count;
   gvm_scan_cluster_instance_t **instances;
-  gchar *cursor;
+  gchar *next_url;
 } gvm_scan_cluster_instance_list_t;
 
 void
@@ -169,6 +169,16 @@ gvm_scan_node_manager_connector_free (gvm_scan_node_manager_connector_t);
 gvm_scan_node_manager_response_t *
 gvm_scan_node_manager_get_instance (gvm_scan_node_manager_connector_t,
                                     const char *);
+
+gvm_scan_node_manager_response_t *
+gvm_scan_node_manager_get_instances (gvm_scan_node_manager_connector_t,
+                                    int limit,
+                                    gvm_scan_cluster_instance_state_t state,
+                                    gvm_scan_cluster_instance_type_t type);
+
+gvm_scan_node_manager_response_t *
+gvm_scan_node_manager_get_instances_next (gvm_scan_node_manager_connector_t,
+                                         const char *next);
 
 gvm_scan_node_manager_response_t *
 gvm_scan_node_manager_create_instance (gvm_scan_node_manager_connector_t,
