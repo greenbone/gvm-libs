@@ -137,7 +137,7 @@ typedef struct {
   gvm_scan_node_manager_data_type_t data_type;
   gvm_scan_node_manager_data_t data;
   int http_status;
-  int retry_delay;
+  int retry_after;
 } gvm_scan_node_manager_response_t;
 
 gvm_scan_node_manager_response_t *

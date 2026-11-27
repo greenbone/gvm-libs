@@ -393,7 +393,7 @@ gvm_scan_node_manager_response_new (void)
   resp->data_type = GVM_SCAN_NODE_MANAGER_DATA_TYPE_NONE;
   resp->data.instance = NULL;
   resp->http_status = -1;
-  resp->retry_delay = 0;
+  resp->retry_after = 0;
   return resp;
 }
 
@@ -456,6 +456,7 @@ gvm_scan_node_manager_check_http_response (const char *caller_name,
   resp->error = gvm_scan_node_manager_error_from_http_status (http_resp->http_status);
   if (resp->error != GVM_SCAN_NODE_MANAGER_OK)
     {
+      resp->retry_after = http_resp->retry_after;
       if (http_resp->data && *http_resp->data)
         {
           cJSON *err_json
