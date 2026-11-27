@@ -31,6 +31,8 @@ typedef enum
   GVM_SCAN_NODE_MANAGER_SERVER_ERROR,
   GVM_SCAN_NODE_MANAGER_SERVICE_UNAVAILABLE,
   GVM_SCAN_NODE_MANAGER_INVALID_RESPONSE,
+  GVM_SCAN_NODE_MANAGER_REQUEST_IN_PROGRESS,
+  GVM_SCAN_NODE_MANAGER_INVALID_REQUEST,
 } gvm_scan_node_manager_error_t;
 
 /**
@@ -91,6 +93,7 @@ typedef struct {
   gchar *updated_at;
   int ttl_total_seconds;
   int ttl_idle_seconds;
+  gchar *scanner_server_certificate;
 } gvm_scan_cluster_instance_t;
 
 gvm_scan_cluster_instance_t *
