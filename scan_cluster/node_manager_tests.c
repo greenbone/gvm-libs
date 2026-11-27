@@ -35,6 +35,7 @@ static struct
 } last_request;
 
 static glong mock_status;
+static int mock_retry_after;
 /* Borrowed fixture data; each returned response owns a separate copy. */
 static const gchar *mock_body;
 static gsize mock_body_size;
@@ -60,6 +61,7 @@ BeforeEach (node_manager)
 {
   clear_last_request ();
   mock_status = 200;
+  mock_retry_after = 0;
   mock_body = instance_json;
   mock_body_size = sizeof (instance_json) - 1;
   mock_returns_null = FALSE;
@@ -72,6 +74,7 @@ AfterEach (node_manager)
   mock_body = NULL;
   mock_body_size = 0;
   mock_status = 0;
+  mock_retry_after = 0;
   mock_returns_null = FALSE;
   mock_reported_size = -1;
 }
@@ -106,6 +109,7 @@ gvm_http_request_unix (const gchar *url, gvm_http_method_t method,
 
   gvm_http_response_t *response = g_malloc0 (sizeof (*response));
   response->http_status = mock_status;
+  response->retry_after = mock_retry_after;
   if (mock_body)
     {
       response->data = g_malloc0 (mock_body_size + 1);
@@ -298,7 +302,7 @@ assert_error_response (gvm_scan_node_manager_response_t *response,
   assert_that (response->data_type,
                is_equal_to (GVM_SCAN_NODE_MANAGER_DATA_TYPE_NONE));
   assert_that (response->data.instance, is_null);
-  assert_that (response->retry_delay, is_equal_to (0));
+  assert_that (response->retry_after, is_equal_to (0));
 }
 
 Ensure (node_manager, allocation_defaults_and_null_cleanup)
@@ -812,6 +816,94 @@ Ensure (node_manager, base_url_and_empty_id_characterization)
   gvm_scan_node_manager_connector_free (conn);
 }
 
+Ensure (node_manager, http_errors_copy_retry_after)
+{
+  const struct
+  {
+    int status;
+    gvm_scan_node_manager_error_t error;
+  } cases[] = {{400, GVM_SCAN_NODE_MANAGER_MALFORMED_REQUEST},
+               {404, GVM_SCAN_NODE_MANAGER_NOT_FOUND},
+               {429, GVM_SCAN_NODE_MANAGER_TOO_MANY_REQUESTS},
+               {500, GVM_SCAN_NODE_MANAGER_SERVER_ERROR},
+               {503, GVM_SCAN_NODE_MANAGER_SERVICE_UNAVAILABLE},
+               {403, GVM_SCAN_NODE_MANAGER_INTERNAL_ERROR}};
+  const int delays[] = {0, 120, G_MAXINT};
+  const gchar *bodies[] = {NULL, "{", "{\"title\":\"try later\"}"};
+  gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
+  for (guint m = 0; m < G_N_ELEMENTS (request_methods); m++)
+    for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
+      for (guint d = 0; d < G_N_ELEMENTS (delays); d++)
+        for (guint b = 0; b < G_N_ELEMENTS (bodies); b++)
+          {
+            mock_status = cases[i].status;
+            mock_retry_after = delays[d];
+            set_mock_body (bodies[b]);
+            gvm_scan_node_manager_response_t *response =
+              request_for_method (conn, request_methods[m]);
+            assert_that (response, is_not_null);
+            assert_that (response->error, is_equal_to (cases[i].error));
+            assert_that (response->http_status, is_equal_to (cases[i].status));
+            assert_that (response->data_type,
+                         is_equal_to (GVM_SCAN_NODE_MANAGER_DATA_TYPE_NONE));
+            assert_that (response->data.instance, is_null);
+            assert_that (response->retry_after, is_equal_to (delays[d]));
+            if (b == 2)
+              assert_that (response->error_message,
+                           is_equal_to_string ("try later"));
+            else
+              assert_that (response->error_message, is_null);
+            gvm_scan_node_manager_response_free (response);
+          }
+  gvm_scan_node_manager_connector_free (conn);
+}
+
+Ensure (node_manager, retry_after_is_zero_on_success_and_transport_failure)
+{
+  gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
+  mock_retry_after = 120;
+  for (guint m = 0; m < G_N_ELEMENTS (request_methods); m++)
+    {
+      /* Keep a prior error response alive to check each response owns its
+       * delay. */
+      mock_status = 503;
+      set_mock_body ("{\"title\":\"busy\"}");
+      gvm_scan_node_manager_response_t *error =
+        request_for_method (conn, request_methods[m]);
+      assert_that (error->retry_after, is_equal_to (120));
+      for (int status = 200; status <= 202; status++)
+        {
+          mock_status = status;
+          set_mock_body (instance_json);
+          gvm_scan_node_manager_response_t *response =
+            request_for_method (conn, request_methods[m]);
+          assert_success_response (
+            response, status,
+            request_methods[m] == DELETE
+              ? GVM_SCAN_NODE_MANAGER_DATA_TYPE_NONE
+              : GVM_SCAN_NODE_MANAGER_DATA_TYPE_INSTANCE);
+          assert_that (response->retry_after, is_equal_to (0));
+          gvm_scan_node_manager_response_free (response);
+        }
+      mock_status = -1;
+      gvm_scan_node_manager_response_t *response =
+        request_for_method (conn, request_methods[m]);
+      assert_error_response (response, GVM_SCAN_NODE_MANAGER_CONNECTION_FAILED,
+                             -1);
+      gvm_scan_node_manager_response_free (response);
+      mock_returns_null = TRUE;
+      response = request_for_method (conn, request_methods[m]);
+      assert_error_response (response, GVM_SCAN_NODE_MANAGER_CONNECTION_FAILED,
+                             -1);
+      gvm_scan_node_manager_response_free (response);
+      mock_returns_null = FALSE;
+      assert_that (error->retry_after, is_equal_to (120));
+      assert_that (error->error_message, is_equal_to_string ("busy"));
+      gvm_scan_node_manager_response_free (error);
+    }
+  gvm_scan_node_manager_connector_free (conn);
+}
+
 /* Test suite. */
 int
 main (int argc, char **argv)
@@ -857,6 +949,10 @@ main (int argc, char **argv)
                          transport_options_forwarded_for_all_requests);
   add_test_with_context (suite, node_manager,
                          base_url_and_empty_id_characterization);
+
+  add_test_with_context (suite, node_manager, http_errors_copy_retry_after);
+  add_test_with_context (suite, node_manager,
+                         retry_after_is_zero_on_success_and_transport_failure);
 
   if (argc > 1)
     ret = run_single_test (suite, argv[1], reporter);
