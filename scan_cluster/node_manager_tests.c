@@ -451,7 +451,7 @@ Ensure (node_manager, response_owns_instance_lists_and_error_message)
       gvm_scan_cluster_instance_list_t *list = g_malloc0 (sizeof (*list));
       response->data.instance_list = list;
       list->count = count;
-      list->cursor = g_strdup ("next-page");
+      list->next_url = g_strdup ("/v1/instances?cursor=next-page");
       list->instances = g_new0 (gvm_scan_cluster_instance_t *, count);
       for (int i = 0; i < count; i++)
         {
@@ -983,6 +983,313 @@ Ensure (node_manager, cancel_pending_rejects_invalid_body)
   gvm_scan_node_manager_connector_free (conn);
 }
 
+/* A spec-shaped page; the caller owns the JSON text used by the HTTP mock. */
+static gchar *
+instance_page_json (int count, const gchar *next)
+{
+  cJSON *page = cJSON_CreateObject ();
+  cJSON *links = cJSON_AddObjectToObject (page, "_links");
+  cJSON *self = cJSON_AddObjectToObject (links, "self");
+  cJSON_AddStringToObject (self, "href", "/v1/instances?limit=2");
+  if (next)
+    {
+      cJSON *link = cJSON_AddObjectToObject (links, "next");
+      cJSON_AddStringToObject (link, "href", next);
+    }
+  cJSON *data = cJSON_AddArrayToObject (page, "data");
+  for (int i = 0; i < count; i++)
+    {
+      cJSON *item = cJSON_Parse (instance_json);
+      gchar *id = g_strdup_printf ("00000000-0000-4000-8000-%012d", i + 1);
+      cJSON_DeleteItemFromObject (item, "instanceId");
+      cJSON_AddStringToObject (item, "instanceId", id);
+      gchar *href = g_strdup_printf ("/v1/instances/%s", id);
+      cJSON *item_links = cJSON_AddObjectToObject (item, "_links");
+      cJSON_AddStringToObject (cJSON_AddObjectToObject (item_links, "self"),
+                               "href", href);
+      g_free (href);
+      g_free (id);
+      cJSON_AddItemToArray (data, item);
+    }
+  gchar *body = cJSON_PrintUnformatted (page);
+  cJSON_Delete (page);
+  return body;
+}
+
+Ensure (node_manager, get_instances_default_empty_page)
+{
+  gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
+  gchar *body = instance_page_json (0, NULL);
+  set_mock_body (body);
+  gvm_scan_node_manager_response_t *response =
+    gvm_scan_node_manager_get_instances (
+      conn, 0, GVM_SCAN_CLUSTER_INSTANCE_STATE_UNDEFINED,
+      GVM_SCAN_CLUSTER_INSTANCE_TYPE_UNDEFINED);
+  g_free (body);
+  set_mock_body (NULL);
+  assert_success_response (response, 200,
+                           GVM_SCAN_NODE_MANAGER_DATA_TYPE_INSTANCE_LIST);
+  assert_that (response->data.instance_list, is_not_null);
+  assert_that (response->data.instance_list->count, is_equal_to (0));
+  assert_that (response->data.instance_list->next_url, is_null);
+  assert_that (
+    last_request.url,
+    is_equal_to_string ("https://node-manager.example.test/v1/instances"));
+  assert_that (last_request.method, is_equal_to (GET));
+  assert_that (last_request.calls, is_equal_to (1));
+  assert_that (last_request.payload, is_null);
+  assert_that (last_request.headers, is_null);
+  gvm_scan_node_manager_response_free (response);
+  gvm_scan_node_manager_connector_free (conn);
+}
+
+Ensure (node_manager, get_instances_filters_and_follows_next)
+{
+  const gchar *next = "/v1/"
+                      "instances?limit=2&state=available&instanceType="
+                      "INFRASTRUCTURE&cursor=a%2Bb%2F%3D";
+  gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
+  gchar *body = instance_page_json (2, next);
+  set_mock_body (body);
+  gvm_scan_node_manager_response_t *response =
+    gvm_scan_node_manager_get_instances (
+      conn, 2, GVM_SCAN_CLUSTER_INSTANCE_STATE_AVAILABLE,
+      GVM_SCAN_CLUSTER_INSTANCE_TYPE_INFRASTRUCTURE);
+  g_free (body);
+  assert_success_response (response, 200,
+                           GVM_SCAN_NODE_MANAGER_DATA_TYPE_INSTANCE_LIST);
+  gvm_scan_cluster_instance_list_t *list = response->data.instance_list;
+  assert_that (list->count, is_equal_to (2));
+  assert_that (list->instances[0]->instance_id,
+               is_equal_to_string ("00000000-0000-4000-8000-000000000001"));
+  assert_that (list->instances[1]->instance_id,
+               is_equal_to_string ("00000000-0000-4000-8000-000000000002"));
+  assert_that (
+    list->instances[0]->scanner_server_certificate,
+    is_equal_to_string (
+      "-----BEGIN CERTIFICATE-----\nserver-leaf\n-----END CERTIFICATE-----\n"));
+  assert_that (list->instances[0]->state,
+               is_equal_to (GVM_SCAN_CLUSTER_INSTANCE_STATE_AVAILABLE));
+  assert_that (list->instances[0]->ttl_total_seconds, is_equal_to (3600));
+  assert_that (list->next_url, is_equal_to_string (next));
+  assert_that (
+    last_request.url,
+    is_equal_to_string (
+      "https://node-manager.example.test/v1/"
+      "instances?limit=2&state=available&instanceType=INFRASTRUCTURE"));
+
+  body = instance_page_json (0, NULL);
+  set_mock_body (body);
+  gvm_scan_node_manager_response_t *last =
+    gvm_scan_node_manager_get_instances_next (conn, list->next_url);
+  g_free (body);
+  set_mock_body (NULL);
+  assert_success_response (last, 200,
+                           GVM_SCAN_NODE_MANAGER_DATA_TYPE_INSTANCE_LIST);
+  assert_that (
+    last_request.url,
+    is_equal_to_string ("https://node-manager.example.test/v1/"
+                        "instances?limit=2&state=available&instanceType="
+                        "INFRASTRUCTURE&cursor=a%2Bb%2F%3D"));
+  assert_that (last->data.instance_list->next_url, is_null);
+  assert_that (list->count, is_equal_to (2));
+  gvm_scan_node_manager_response_free (last);
+  gvm_scan_node_manager_response_free (response);
+  gvm_scan_node_manager_connector_free (conn);
+}
+
+Ensure (node_manager, get_instances_handles_optional_parameters)
+{
+  gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
+  gvm_scan_node_manager_connector_builder (
+    conn, GVM_SCAN_NODE_MANAGER_BASE_URL, "https://node-manager.example.test/");
+  gchar *body = instance_page_json (0, NULL);
+  set_mock_body (body);
+  const struct
+  {
+    int limit;
+    gvm_scan_cluster_instance_state_t state;
+    gvm_scan_cluster_instance_type_t type;
+    const gchar *query;
+  } cases[] = {
+    {1, 0, 0, "?limit=1"},
+    {200, 0, 0, "?limit=200"},
+    {201, 0, 0, "?limit=201"},
+    {1000, 0, 0, "?limit=1000"},
+    {0, GVM_SCAN_CLUSTER_INSTANCE_STATE_STOPPING, 0, "?state=stopping"},
+    {0, 0, GVM_SCAN_CLUSTER_INSTANCE_TYPE_INFRASTRUCTURE,
+     "?instanceType=INFRASTRUCTURE"}};
+  for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
+    {
+      gvm_scan_node_manager_response_t *response =
+        gvm_scan_node_manager_get_instances (conn, cases[i].limit,
+                                             cases[i].state, cases[i].type);
+      assert_success_response (response, 200,
+                               GVM_SCAN_NODE_MANAGER_DATA_TYPE_INSTANCE_LIST);
+      gchar *expected = g_strconcat (
+        "https://node-manager.example.test/v1/instances", cases[i].query, NULL);
+      assert_that (last_request.url, is_equal_to_string (expected));
+      g_free (expected);
+      gvm_scan_node_manager_response_free (response);
+    }
+  g_free (body);
+  set_mock_body (NULL);
+  gvm_scan_node_manager_connector_free (conn);
+}
+
+Ensure (node_manager, get_instances_validates_arguments)
+{
+  gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
+  gvm_scan_node_manager_connector_t unconfigured =
+    gvm_scan_node_manager_connector_new ();
+  gvm_scan_node_manager_response_t *responses[] = {
+    gvm_scan_node_manager_get_instances (NULL, 0, 0, 0),
+    gvm_scan_node_manager_get_instances (unconfigured, 0, 0, 0),
+    gvm_scan_node_manager_get_instances (conn, -1, 0, 0),
+    gvm_scan_node_manager_get_instances (conn, 0, -1, 0),
+    gvm_scan_node_manager_get_instances (conn, 0, 999, 0),
+    gvm_scan_node_manager_get_instances (conn, 0, 0, -1),
+    gvm_scan_node_manager_get_instances (conn, 0, 0, 999),
+    gvm_scan_node_manager_get_instances_next (NULL, "/v1/instances"),
+    gvm_scan_node_manager_get_instances_next (unconfigured, "/v1/instances"),
+    gvm_scan_node_manager_get_instances_next (conn, NULL),
+    gvm_scan_node_manager_get_instances_next (conn, ""),
+    gvm_scan_node_manager_get_instances_next (
+      conn, "https://other.example.test/v1/instances"),
+    gvm_scan_node_manager_get_instances_next (
+      conn, "http://node-manager.example.test/v1/instances"),
+    gvm_scan_node_manager_get_instances_next (
+      conn, "https://node-manager.example.test:8444/v1/instances"),
+    gvm_scan_node_manager_get_instances_next (
+      conn, "//other.example.test/v1/instances")};
+  for (guint i = 0; i < G_N_ELEMENTS (responses); i++)
+    {
+      assert_error_response (responses[i], GVM_SCAN_NODE_MANAGER_INVALID_VALUE,
+                             -1);
+      gvm_scan_node_manager_response_free (responses[i]);
+    }
+  assert_that (last_request.calls, is_equal_to (0));
+  gvm_scan_node_manager_connector_free (unconfigured);
+  gvm_scan_node_manager_connector_free (conn);
+}
+
+Ensure (node_manager, get_instances_rejects_malformed_pages)
+{
+  const gchar *bodies[] = {
+    NULL,
+    "",
+    "{",
+    "[]",
+    "null",
+    "{}",
+    "{\"data\":{},\"_links\":{\"self\":{}}}",
+    "{\"data\":[],\"_links\":{}}",
+    "{\"data\":[]}",
+    "{\"data\":[],\"_links\":{\"self\":null}}",
+    "{\"data\":[],\"_links\":{\"self\":{\"href\":42}}}",
+    "{\"data\":[],\"_links\":{\"self\":{},\"next\":null}}",
+    "{\"data\":[],\"_links\":{\"self\":{},\"next\":{\"href\":42}}}",
+    "{\"data\":[{},null],\"_links\":{\"self\":{}}}",
+    "{\"data\":[1],\"_links\":{\"self\":{}}}"};
+  gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
+  for (guint i = 0; i < G_N_ELEMENTS (bodies); i++)
+    {
+      set_mock_body (bodies[i]);
+      gvm_scan_node_manager_response_t *response =
+        gvm_scan_node_manager_get_instances (conn, 0, 0, 0);
+      assert_error_response (response, GVM_SCAN_NODE_MANAGER_INVALID_RESPONSE,
+                             200);
+      gvm_scan_node_manager_response_free (response);
+    }
+  gchar *body = instance_page_json (0, NULL);
+  set_mock_body (body);
+  const int statuses[] = {201, 202, 204};
+  for (guint i = 0; i < G_N_ELEMENTS (statuses); i++)
+    {
+      int status = statuses[i];
+      mock_status = status;
+      gvm_scan_node_manager_response_t *response =
+        gvm_scan_node_manager_get_instances (conn, 0, 0, 0);
+      assert_error_response (response, GVM_SCAN_NODE_MANAGER_INVALID_RESPONSE,
+                             status);
+      gvm_scan_node_manager_response_free (response);
+    }
+  g_free (body);
+  set_mock_body (NULL);
+  gvm_scan_node_manager_connector_free (conn);
+}
+
+Ensure (node_manager, get_instances_http_and_transport_errors)
+{
+  const struct
+  {
+    int status;
+    gvm_scan_node_manager_error_t error;
+  } cases[] = {{400, GVM_SCAN_NODE_MANAGER_MALFORMED_REQUEST},
+               {401, GVM_SCAN_NODE_MANAGER_ACCESS_DENIED},
+               {403, GVM_SCAN_NODE_MANAGER_ACCESS_DENIED},
+               {500, GVM_SCAN_NODE_MANAGER_SERVER_ERROR},
+               {-1, GVM_SCAN_NODE_MANAGER_CONNECTION_FAILED}};
+  gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
+  set_mock_body ("{\"title\":\"request failed\"}");
+  for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
+    for (int next_page = 0; next_page <= 1; next_page++)
+      {
+        mock_status = cases[i].status;
+        gvm_scan_node_manager_response_t *response =
+          next_page ? gvm_scan_node_manager_get_instances_next (
+                        conn, "/v1/instances?cursor=expired")
+                    : gvm_scan_node_manager_get_instances (conn, 0, 0, 0);
+        assert_error_response (response, cases[i].error, cases[i].status);
+        if (cases[i].status != -1)
+          assert_that (response->error_message,
+                       is_equal_to_string ("request failed"));
+        gvm_scan_node_manager_response_free (response);
+      }
+  mock_returns_null = TRUE;
+  gvm_scan_node_manager_response_t *response =
+    gvm_scan_node_manager_get_instances (conn, 0, 0, 0);
+  assert_error_response (response, GVM_SCAN_NODE_MANAGER_CONNECTION_FAILED, -1);
+  gvm_scan_node_manager_response_free (response);
+  gvm_scan_node_manager_connector_free (conn);
+}
+
+Ensure (node_manager, get_instances_next_resolves_relative_and_absolute_links)
+{
+  const gchar *links[] = {
+    "?cursor=a%2Bb&limit=2", "/v1/instances?cursor=a%2Bb&limit=2",
+    "https://node-manager.example.test/v1/instances?cursor=a%2Bb&limit=2"};
+  gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
+  gchar *body = instance_page_json (0, NULL);
+  set_mock_body (body);
+  for (guint i = 0; i < G_N_ELEMENTS (links); i++)
+    {
+      gvm_scan_node_manager_response_t *response =
+        gvm_scan_node_manager_get_instances_next (conn, links[i]);
+      assert_success_response (response, 200,
+                               GVM_SCAN_NODE_MANAGER_DATA_TYPE_INSTANCE_LIST);
+      assert_that (last_request.url,
+                   is_equal_to_string ("https://node-manager.example.test/v1/"
+                                       "instances?cursor=a%2Bb&limit=2"));
+      gvm_scan_node_manager_response_free (response);
+    }
+  gvm_scan_node_manager_connector_builder (
+    conn, GVM_SCAN_NODE_MANAGER_BASE_URL,
+    "https://node-manager.example.test/prefix/");
+  gvm_scan_node_manager_response_t *response =
+    gvm_scan_node_manager_get_instances_next (conn, "?cursor=a%2Bb&limit=2");
+  assert_success_response (response, 200,
+                           GVM_SCAN_NODE_MANAGER_DATA_TYPE_INSTANCE_LIST);
+  assert_that (last_request.url,
+               is_equal_to_string ("https://node-manager.example.test/prefix/"
+                                   "v1/instances?cursor=a%2Bb&limit=2"));
+  gvm_scan_node_manager_response_free (response);
+
+  g_free (body);
+  set_mock_body (NULL);
+  gvm_scan_node_manager_connector_free (conn);
+}
+
 /* Test suite. */
 int
 main (int argc, char **argv)
@@ -1039,6 +1346,22 @@ main (int argc, char **argv)
                          cancel_no_content_succeeds_without_instance);
   add_test_with_context (suite, node_manager,
                          cancel_pending_rejects_invalid_body);
+
+  add_test_with_context (suite, node_manager, get_instances_default_empty_page);
+  add_test_with_context (suite, node_manager,
+                         get_instances_filters_and_follows_next);
+  add_test_with_context (suite, node_manager,
+                         get_instances_handles_optional_parameters);
+  add_test_with_context (suite, node_manager,
+                         get_instances_validates_arguments);
+  add_test_with_context (suite, node_manager,
+                         get_instances_rejects_malformed_pages);
+  add_test_with_context (suite, node_manager,
+                         get_instances_http_and_transport_errors);
+
+  add_test_with_context (
+    suite, node_manager,
+    get_instances_next_resolves_relative_and_absolute_links);
 
   if (argc > 1)
     ret = run_single_test (suite, argv[1], reporter);
