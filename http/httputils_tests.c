@@ -7,6 +7,7 @@
 
 #include <cgreen/cgreen.h>
 #include <curl/curl.h>
+#include <stdarg.h>
 
 static gboolean post_request_called = FALSE;
 static gboolean get_request_called = FALSE;
@@ -16,6 +17,13 @@ static gboolean delete_request_called = FALSE;
 static gboolean head_request_called = FALSE;
 static const char *last_postfields = NULL;
 static long last_postfieldsize = -1;
+
+static CURLcode mock_perform_result;
+static long mock_http_status;
+static curl_off_t mock_retry_after;
+static CURLcode mock_retry_after_result;
+static guint mock_retry_after_calls;
+static guint mock_perform_calls;
 
 /* Mocks */
 
@@ -65,6 +73,53 @@ __wrap_curl_easy_setopt (CURL *handle, CURLoption option, ...)
     }
   va_end (args);
   return CURLE_OK;
+}
+
+CURLcode
+__wrap_curl_easy_perform (CURL *handle);
+
+CURLcode
+__wrap_curl_easy_perform (CURL *handle)
+{
+  assert_that (handle, is_not_null);
+  mock_perform_calls++;
+  return mock_perform_result;
+}
+
+CURLcode
+__wrap_curl_easy_getinfo (CURL *handle, CURLINFO info, ...);
+
+CURLcode
+__wrap_curl_easy_getinfo (CURL *handle, CURLINFO info, ...)
+{
+  assert_that (handle, is_not_null);
+  CURLcode result = CURLE_OK;
+  va_list args;
+  va_start (args, info);
+  switch (info)
+    {
+    case CURLINFO_RESPONSE_CODE:
+      *va_arg (args, long *) = mock_http_status;
+      break;
+    case CURLINFO_RETRY_AFTER:
+      mock_retry_after_calls++;
+      *va_arg (args, curl_off_t *) = mock_retry_after;
+      result = mock_retry_after_result;
+      break;
+    case CURLINFO_EFFECTIVE_URL:
+    case CURLINFO_PRIMARY_IP:
+      *va_arg (args, char **) = NULL;
+      break;
+    case CURLINFO_SSL_VERIFYRESULT:
+      *va_arg (args, long *) = 0;
+      break;
+    default:
+      fail_test ("Unexpected curl info query");
+      result = CURLE_UNKNOWN_OPTION;
+      break;
+    }
+  va_end (args);
+  return result;
 }
 
 static gboolean multi_init_use_real = TRUE;
@@ -130,6 +185,12 @@ BeforeEach (gvm_http)
   last_postfields = NULL;
   last_postfieldsize = -1;
   multi_init_use_real = TRUE;
+  mock_perform_result = CURLE_OK;
+  mock_http_status = 200;
+  mock_retry_after = 0;
+  mock_retry_after_result = CURLE_OK;
+  mock_retry_after_calls = 0;
+  mock_perform_calls = 0;
 }
 
 AfterEach (gvm_http)
@@ -180,6 +241,12 @@ Ensure (gvm_http, multi_new_returns_null_when_multi_init_fails)
   multi_init_use_real = FALSE;
   gvm_http_multi_t *multi = gvm_http_multi_new ();
   multi_init_use_real = TRUE;
+  mock_perform_result = CURLE_OK;
+  mock_http_status = 200;
+  mock_retry_after = 0;
+  mock_retry_after_result = CURLE_OK;
+  mock_retry_after_calls = 0;
+  mock_perform_calls = 0;
 
   assert_that (multi, is_null);
 
@@ -411,6 +478,76 @@ Ensure (gvm_http, delete_request_sets_delete_method)
   assert_method_and_payload (DELETE, NULL, DELETE);
 }
 
+Ensure (gvm_http, request_captures_retry_after_delay)
+{
+  const struct
+  {
+    long status;
+    curl_off_t delay;
+    CURLcode result;
+    int expected;
+  } cases[] = {
+    {200, 30, CURLE_OK, 30},
+    {429, 120, CURLE_OK, 120},
+    {503, 60, CURLE_OK, 60},
+    /* Missing or unparseable headers return zero from libcurl. */
+    {503, 0, CURLE_OK, 0},
+    /* Older libcurl versions return negative delays for elapsed dates. */
+    {503, -10, CURLE_OK, 0},
+    {503, G_MAXINT, CURLE_OK, G_MAXINT},
+    {503, (curl_off_t) G_MAXINT + 1, CURLE_OK, G_MAXINT},
+    {503, 120, CURLE_UNKNOWN_OPTION, 0}};
+
+  for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
+    for (int unix_request = 0; unix_request <= 1; unix_request++)
+      {
+        mock_http_status = cases[i].status;
+        mock_retry_after = cases[i].delay;
+        mock_retry_after_result = cases[i].result;
+        guint previous_calls = mock_retry_after_calls;
+        gvm_http_response_t *response;
+        if (unix_request)
+          response =
+            gvm_http_request_unix ("http://example.test", GET, NULL, NULL, NULL,
+                                   NULL, NULL, "/test/mock.sock", NULL);
+        else
+          response = gvm_http_request ("http://example.test", GET, NULL, NULL,
+                                       NULL, NULL, NULL, NULL);
+        assert_that (response, is_not_null);
+        assert_that (response->http_status, is_equal_to (cases[i].status));
+        assert_that (response->retry_after, is_equal_to (cases[i].expected));
+        assert_that (mock_retry_after_calls, is_equal_to (previous_calls + 1));
+        gvm_http_response_free (response);
+      }
+  assert_that (mock_perform_calls, is_equal_to (2 * G_N_ELEMENTS (cases)));
+}
+
+Ensure (gvm_http, failed_request_has_no_retry_delay)
+{
+  mock_retry_after = 120;
+  mock_perform_result = CURLE_COULDNT_CONNECT;
+  gvm_http_response_t *response = gvm_http_request (
+    "http://example.test", GET, NULL, NULL, NULL, NULL, NULL, NULL);
+  assert_that (response, is_not_null);
+  assert_that (response->http_status, is_equal_to (-1));
+  assert_that (response->retry_after, is_equal_to (0));
+  assert_that (mock_retry_after_calls, is_equal_to (0));
+  assert_that (mock_perform_calls, is_equal_to (1));
+  gvm_http_response_free (response);
+}
+
+Ensure (gvm_http, initialization_failure_has_no_retry_delay)
+{
+  gvm_http_response_t *response =
+    gvm_http_request (NULL, GET, NULL, NULL, NULL, NULL, NULL, NULL);
+  assert_that (response, is_not_null);
+  assert_that (response->http_status, is_equal_to (-1));
+  assert_that (response->retry_after, is_equal_to (0));
+  assert_that (mock_retry_after_calls, is_equal_to (0));
+  assert_that (mock_perform_calls, is_equal_to (0));
+  gvm_http_response_free (response);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -474,6 +611,11 @@ main (int argc, char **argv)
   add_test_with_context (suite, gvm_http, get_request_sets_get_method);
   add_test_with_context (suite, gvm_http, head_request_sets_head_method);
   add_test_with_context (suite, gvm_http, delete_request_sets_delete_method);
+
+  add_test_with_context (suite, gvm_http, request_captures_retry_after_delay);
+  add_test_with_context (suite, gvm_http, failed_request_has_no_retry_delay);
+  add_test_with_context (suite, gvm_http,
+                         initialization_failure_has_no_retry_delay);
 
   if (argc > 1)
     ret = run_single_test (suite, argv[1], create_text_reporter ());

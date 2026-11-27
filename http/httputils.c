@@ -378,6 +378,13 @@ gvm_http_request_internal (const gchar *url, gvm_http_method_t method,
     {
       curl_easy_getinfo (http->handler, CURLINFO_RESPONSE_CODE,
                          &http_response->http_status);
+
+      /* libcurl handles both delay-seconds and HTTP-date Retry-After values.
+       * Older versions can return negative delays for dates in the past. */
+      curl_off_t retry_after = 0;
+      if (curl_easy_getinfo (http->handler, CURLINFO_RETRY_AFTER, &retry_after)
+          == CURLE_OK)
+        http_response->retry_after = (int) CLAMP (retry_after, 0, G_MAXINT);
     }
   else
     {
