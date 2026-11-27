@@ -152,6 +152,7 @@ gvm_scan_cluster_instance_free (gvm_scan_cluster_instance_t *instance)
   g_free (instance->base_url);
   g_free (instance->created_at);
   g_free (instance->updated_at);
+  g_free (instance->scanner_server_certificate);
   g_free (instance);
 }
 
@@ -267,12 +268,14 @@ gvm_scan_cluster_instance_from_cjson (cJSON *json)
 {
   const char *instance_id, *base_url, *instance_type_str, *state_str;
   const char *created_at, *updated_at;
+  const char *scanner_server_certificate;
   int ttl_total_seconds, ttl_idle_seconds;
   gvm_scan_cluster_instance_type_t instance_type;
   gvm_scan_cluster_instance_state_t state;
 
   instance_id = gvm_json_obj_str (json, "instanceId");
   base_url = gvm_json_obj_str (json, "baseUrl");
+  scanner_server_certificate = gvm_json_obj_str (json, "scannerServerCertificate");
 
   instance_type_str = gvm_json_obj_str (json, "instanceType");
   instance_type = gvm_scan_cluster_instance_type_from_str (instance_type_str);
@@ -289,6 +292,7 @@ gvm_scan_cluster_instance_from_cjson (cJSON *json)
   gvm_scan_cluster_instance_t *instance = gvm_scan_cluster_instance_new ();
   instance->instance_id = instance_id ? g_strdup (instance_id) : NULL;
   instance->base_url = base_url ? g_strdup (base_url) : NULL;
+  instance->scanner_server_certificate = g_strdup (scanner_server_certificate);
   instance->instance_type = instance_type;
   instance->state = state;
   instance->created_at = created_at ? g_strdup (created_at) : NULL;
@@ -363,11 +367,20 @@ gvm_scan_node_manager_error_from_http_status (int http_status)
     case 200:
     case 201:
     case 202:
+    case 204:
       return GVM_SCAN_NODE_MANAGER_OK;
     case 400:
       return GVM_SCAN_NODE_MANAGER_MALFORMED_REQUEST;
+    case 401:
+    case 403:
+      return GVM_SCAN_NODE_MANAGER_ACCESS_DENIED;
     case 404:
       return GVM_SCAN_NODE_MANAGER_NOT_FOUND;
+    case 409:
+      return GVM_SCAN_NODE_MANAGER_REQUEST_IN_PROGRESS;
+    case 415:
+    case 422:
+      return GVM_SCAN_NODE_MANAGER_INVALID_REQUEST;
     case 429:
       return GVM_SCAN_NODE_MANAGER_TOO_MANY_REQUESTS;
     case 500:
@@ -624,12 +637,14 @@ gvm_scan_node_manager_create_instance (gvm_scan_node_manager_connector_t conn,
  * @param[in] conn The node manager connector.
  * @param[in] instance_id The ID of the instance to cancel.
  *
- * @return The node manager response.
+ * @return The node manager response, including instance data for HTTP 200/202
+ *         and no instance data for HTTP 204.
  */
 gvm_scan_node_manager_response_t *
 gvm_scan_node_manager_cancel_instance (gvm_scan_node_manager_connector_t conn,
                                        const char *instance_id)
 {
+  cJSON *json = NULL;
   gchar *encoded_id = NULL;
   gchar *path = NULL;
   gvm_http_response_t *http_response = NULL;
@@ -649,11 +664,21 @@ gvm_scan_node_manager_cancel_instance (gvm_scan_node_manager_connector_t conn,
   g_free (path);
   g_free (encoded_id);
 
-  err = gvm_scan_node_manager_check_http_response (__func__, http_response, resp, NULL);
+  err = gvm_scan_node_manager_check_http_response (
+    __func__, http_response, resp,
+    http_response && http_response->http_status == 204 ? NULL : &json);
   if (err != GVM_SCAN_NODE_MANAGER_OK)
     {
       gvm_http_response_free (http_response);
       return resp;
+    }
+
+  if (json)
+    {
+      resp->data.instance = gvm_scan_cluster_instance_from_cjson (json);
+      resp->data_type = GVM_SCAN_NODE_MANAGER_DATA_TYPE_INSTANCE;
+      resp->retry_after = http_response->retry_after;
+      cJSON_Delete (json);
     }
 
   gvm_http_response_free (http_response);

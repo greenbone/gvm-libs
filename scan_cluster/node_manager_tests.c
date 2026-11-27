@@ -15,6 +15,8 @@
 static const gchar instance_json[] =
   "{\"instanceId\":\"instance-123\","
   "\"baseUrl\":\"https://scanner.example.test\","
+  "\"scannerServerCertificate\":\"-----BEGIN CERTIFICATE-----\\n"
+  "server-leaf\\n-----END CERTIFICATE-----\\n\","
   "\"instanceType\":\"INFRASTRUCTURE\",\"state\":\"available\","
   "\"createdAt\":\"2026-11-27T10:00:00Z\","
   "\"updatedAt\":\"2026-11-27T10:01:00Z\","
@@ -155,6 +157,9 @@ assert_instance_response (gvm_scan_node_manager_response_t *response,
   assert_that (instance->instance_id, is_equal_to_string ("instance-123"));
   assert_that (instance->base_url,
                is_equal_to_string ("https://scanner.example.test"));
+  assert_that (instance->scanner_server_certificate,
+               is_equal_to_string ("-----BEGIN CERTIFICATE-----\n"
+                                   "server-leaf\n-----END CERTIFICATE-----\n"));
   assert_that (instance->instance_type,
                is_equal_to (GVM_SCAN_CLUSTER_INSTANCE_TYPE_INFRASTRUCTURE));
   assert_that (instance->state,
@@ -242,8 +247,7 @@ Ensure (node_manager, cancel_instance_success)
 {
   gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
   mock_status = 202;
-  mock_body = NULL;
-  mock_body_size = 0;
+  mock_retry_after = 30;
 
   gvm_scan_node_manager_response_t *response =
     gvm_scan_node_manager_cancel_instance (conn, "instance-123");
@@ -255,8 +259,8 @@ Ensure (node_manager, cancel_instance_success)
                                    "instances/instance-123"));
   assert_that (last_request.payload, is_null);
   assert_that (last_request.headers, is_null);
-  assert_success_response (response, 202, GVM_SCAN_NODE_MANAGER_DATA_TYPE_NONE);
-  assert_that (response->data.instance, is_null);
+  assert_instance_response (response, 202);
+  assert_that (response->retry_after, is_equal_to (30));
 
   gvm_scan_node_manager_response_free (response);
   gvm_scan_node_manager_connector_free (conn);
@@ -322,6 +326,7 @@ Ensure (node_manager, allocation_defaults_and_null_cleanup)
   assert_that (instance, is_not_null);
   assert_that (instance->instance_id, is_null);
   assert_that (instance->base_url, is_null);
+  assert_that (instance->scanner_server_certificate, is_null);
   assert_that (instance->created_at, is_null);
   assert_that (instance->updated_at, is_null);
   assert_that (instance->instance_type,
@@ -507,12 +512,15 @@ Ensure (node_manager, http_status_matrix)
                {202, GVM_SCAN_NODE_MANAGER_OK},
                {400, GVM_SCAN_NODE_MANAGER_MALFORMED_REQUEST},
                {404, GVM_SCAN_NODE_MANAGER_NOT_FOUND},
+               {409, GVM_SCAN_NODE_MANAGER_REQUEST_IN_PROGRESS},
+               {415, GVM_SCAN_NODE_MANAGER_INVALID_REQUEST},
+               {422, GVM_SCAN_NODE_MANAGER_INVALID_REQUEST},
                {429, GVM_SCAN_NODE_MANAGER_TOO_MANY_REQUESTS},
                {500, GVM_SCAN_NODE_MANAGER_SERVER_ERROR},
                {503, GVM_SCAN_NODE_MANAGER_SERVICE_UNAVAILABLE},
-               {204, GVM_SCAN_NODE_MANAGER_INTERNAL_ERROR},
-               {401, GVM_SCAN_NODE_MANAGER_INTERNAL_ERROR},
-               {403, GVM_SCAN_NODE_MANAGER_INTERNAL_ERROR},
+               {204, GVM_SCAN_NODE_MANAGER_OK},
+               {401, GVM_SCAN_NODE_MANAGER_ACCESS_DENIED},
+               {403, GVM_SCAN_NODE_MANAGER_ACCESS_DENIED},
                {302, GVM_SCAN_NODE_MANAGER_INTERNAL_ERROR},
                {418, GVM_SCAN_NODE_MANAGER_INTERNAL_ERROR}};
   gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
@@ -523,18 +531,24 @@ Ensure (node_manager, http_status_matrix)
         is_equal_to (cases[i].error));
       for (guint m = 0; m < G_N_ELEMENTS (request_methods); m++)
         {
+          if (cases[i].error == GVM_SCAN_NODE_MANAGER_OK
+              && ((request_methods[m] == GET && cases[i].status != 200)
+                  || (request_methods[m] == POST && cases[i].status != 200
+                      && cases[i].status != 201)
+                  || (request_methods[m] == DELETE && cases[i].status == 201)))
+            continue;
           mock_status = cases[i].status;
           if (cases[i].error != GVM_SCAN_NODE_MANAGER_OK)
             set_mock_body ("{\"title\":\"request failed\"}");
           else
-            set_mock_body (request_methods[m] == DELETE ? "" : instance_json);
+            set_mock_body (cases[i].status == 204 ? NULL : instance_json);
           guint previous_calls = last_request.calls;
           gvm_scan_node_manager_response_t *response =
             request_for_method (conn, request_methods[m]);
           assert_that (last_request.calls, is_equal_to (previous_calls + 1));
           if (cases[i].error == GVM_SCAN_NODE_MANAGER_OK)
             {
-              if (request_methods[m] == DELETE)
+              if (cases[i].status == 204)
                 assert_success_response (response, cases[i].status,
                                          GVM_SCAN_NODE_MANAGER_DATA_TYPE_NONE);
               else
@@ -613,7 +627,7 @@ Ensure (node_manager, invalid_instance_json_is_rejected)
     NULL,   "",   "{",    "{\"instanceId\":", "[]", "[{}]",
     "null", "42", "true", "\"text\""};
   gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
-  for (guint m = 0; m < 2; m++)
+  for (guint m = 0; m < G_N_ELEMENTS (request_methods); m++)
     for (guint i = 0; i < G_N_ELEMENTS (bodies); i++)
       {
         set_mock_body (bodies[i]);
@@ -634,7 +648,8 @@ Ensure (node_manager, instance_parser_defaults_and_wrong_types)
     "{}",
     "{\"instanceId\":1,\"baseUrl\":false,\"instanceType\":[],\"state\":{},"
     "\"createdAt\":null,\"updatedAt\":[],\"ttlTotalSeconds\":\"3600\","
-    "\"ttlIdleSeconds\":null}",
+    "\"ttlIdleSeconds\":null,\"scannerServerCertificate\":42}",
+    "{\"scannerServerCertificate\":null}",
     "{\"instanceType\":\"unknown\",\"state\":\"unknown\",\"extraField\":123}"};
   for (guint i = 0; i < G_N_ELEMENTS (bodies); i++)
     {
@@ -644,6 +659,7 @@ Ensure (node_manager, instance_parser_defaults_and_wrong_types)
       cJSON_Delete (json);
       assert_that (instance->instance_id, is_null);
       assert_that (instance->base_url, is_null);
+      assert_that (instance->scanner_server_certificate, is_null);
       assert_that (instance->created_at, is_null);
       assert_that (instance->updated_at, is_null);
       assert_that (instance->instance_type,
@@ -673,7 +689,7 @@ Ensure (node_manager, json_parsing_respects_response_length)
 {
   gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
   /* The complete allocation is valid JSON; only its reported prefix is not. */
-  for (guint m = 0; m < 2; m++)
+  for (guint m = 0; m < G_N_ELEMENTS (request_methods); m++)
     {
       set_mock_body (instance_json);
       mock_reported_size = strlen (instance_json) - 1;
@@ -710,8 +726,7 @@ Ensure (node_manager, get_and_cancel_escape_path_segments)
       gvm_scan_node_manager_response_free (response);
       response = gvm_scan_node_manager_cancel_instance (conn, ids[i]);
       assert_that (last_request.url, is_equal_to_string (urls[i]));
-      assert_success_response (response, 200,
-                               GVM_SCAN_NODE_MANAGER_DATA_TYPE_NONE);
+      assert_instance_response (response, 200);
       gvm_scan_node_manager_response_free (response);
     }
   gvm_scan_node_manager_connector_free (conn);
@@ -730,25 +745,16 @@ Ensure (node_manager, repeated_requests_keep_responses_independent)
       set_mock_body ("{\"title\":\"try again\"}");
       gvm_scan_node_manager_response_t *error =
         request_for_method (conn, request_methods[m]);
-      mock_status = 201;
+      int last_status = request_methods[m] == DELETE ? 202 : 201;
+      mock_status = last_status;
       set_mock_body (instance_json);
       gvm_scan_node_manager_response_t *last =
         request_for_method (conn, request_methods[m]);
       assert_error_response (error, GVM_SCAN_NODE_MANAGER_TOO_MANY_REQUESTS,
                              429);
       assert_that (error->error_message, is_equal_to_string ("try again"));
-      if (request_methods[m] == DELETE)
-        {
-          assert_success_response (first, 200,
-                                   GVM_SCAN_NODE_MANAGER_DATA_TYPE_NONE);
-          assert_success_response (last, 201,
-                                   GVM_SCAN_NODE_MANAGER_DATA_TYPE_NONE);
-        }
-      else
-        {
-          assert_instance_response (first, 200);
-          assert_instance_response (last, 201);
-        }
+      assert_instance_response (first, 200);
+      assert_instance_response (last, last_status);
       gvm_scan_node_manager_response_free (first);
       gvm_scan_node_manager_response_free (error);
       gvm_scan_node_manager_response_free (last);
@@ -777,11 +783,7 @@ Ensure (node_manager, transport_options_forwarded_for_all_requests)
       assert_that (last_request.key, is_equal_to_string ("key content"));
       assert_that (last_request.socket_path, is_null);
       assert_that (last_request.has_stream, is_equal_to (TRUE));
-      if (request_methods[m] == DELETE)
-        assert_success_response (response, 200,
-                                 GVM_SCAN_NODE_MANAGER_DATA_TYPE_NONE);
-      else
-        assert_instance_response (response, 200);
+      assert_instance_response (response, 200);
       gvm_scan_node_manager_response_free (response);
     }
   gvm_scan_node_manager_connector_free (conn);
@@ -809,8 +811,7 @@ Ensure (node_manager, base_url_and_empty_id_characterization)
       gvm_scan_node_manager_response_free (response);
       response = gvm_scan_node_manager_cancel_instance (conn, "");
       assert_that (last_request.url, is_equal_to_string (expected[i]));
-      assert_success_response (response, 200,
-                               GVM_SCAN_NODE_MANAGER_DATA_TYPE_NONE);
+      assert_instance_response (response, 200);
       gvm_scan_node_manager_response_free (response);
     }
   gvm_scan_node_manager_connector_free (conn);
@@ -824,10 +825,13 @@ Ensure (node_manager, http_errors_copy_retry_after)
     gvm_scan_node_manager_error_t error;
   } cases[] = {{400, GVM_SCAN_NODE_MANAGER_MALFORMED_REQUEST},
                {404, GVM_SCAN_NODE_MANAGER_NOT_FOUND},
+               {409, GVM_SCAN_NODE_MANAGER_REQUEST_IN_PROGRESS},
+               {415, GVM_SCAN_NODE_MANAGER_INVALID_REQUEST},
+               {422, GVM_SCAN_NODE_MANAGER_INVALID_REQUEST},
                {429, GVM_SCAN_NODE_MANAGER_TOO_MANY_REQUESTS},
                {500, GVM_SCAN_NODE_MANAGER_SERVER_ERROR},
                {503, GVM_SCAN_NODE_MANAGER_SERVICE_UNAVAILABLE},
-               {403, GVM_SCAN_NODE_MANAGER_INTERNAL_ERROR}};
+               {403, GVM_SCAN_NODE_MANAGER_ACCESS_DENIED}};
   const int delays[] = {0, 120, G_MAXINT};
   const gchar *bodies[] = {NULL, "{", "{\"title\":\"try later\"}"};
   gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
@@ -858,7 +862,7 @@ Ensure (node_manager, http_errors_copy_retry_after)
   gvm_scan_node_manager_connector_free (conn);
 }
 
-Ensure (node_manager, retry_after_is_zero_on_success_and_transport_failure)
+Ensure (node_manager, retry_after_on_delete_success_and_transport_failure)
 {
   gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
   mock_retry_after = 120;
@@ -877,12 +881,9 @@ Ensure (node_manager, retry_after_is_zero_on_success_and_transport_failure)
           set_mock_body (instance_json);
           gvm_scan_node_manager_response_t *response =
             request_for_method (conn, request_methods[m]);
-          assert_success_response (
-            response, status,
-            request_methods[m] == DELETE
-              ? GVM_SCAN_NODE_MANAGER_DATA_TYPE_NONE
-              : GVM_SCAN_NODE_MANAGER_DATA_TYPE_INSTANCE);
-          assert_that (response->retry_after, is_equal_to (0));
+          assert_instance_response (response, status);
+          assert_that (response->retry_after,
+                       is_equal_to (request_methods[m] == DELETE ? 120 : 0));
           gvm_scan_node_manager_response_free (response);
         }
       mock_status = -1;
@@ -900,6 +901,84 @@ Ensure (node_manager, retry_after_is_zero_on_success_and_transport_failure)
       assert_that (error->retry_after, is_equal_to (120));
       assert_that (error->error_message, is_equal_to_string ("busy"));
       gvm_scan_node_manager_response_free (error);
+    }
+  gvm_scan_node_manager_connector_free (conn);
+}
+
+Ensure (node_manager, cancel_returns_terminal_or_stopping_instance)
+{
+  const struct
+  {
+    int status;
+    const gchar *state;
+    gvm_scan_cluster_instance_state_t expected_state;
+    int retry_after;
+  } cases[] = {{200, "stopped", GVM_SCAN_CLUSTER_INSTANCE_STATE_STOPPED, 0},
+               {202, "stopping", GVM_SCAN_CLUSTER_INSTANCE_STATE_STOPPING, 30}};
+  gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
+  for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
+    {
+      cJSON *json = cJSON_Parse (instance_json);
+      cJSON_DeleteItemFromObject (json, "state");
+      cJSON_AddStringToObject (json, "state", cases[i].state);
+      gchar *body = cJSON_PrintUnformatted (json);
+      cJSON_Delete (json);
+      mock_status = cases[i].status;
+      mock_retry_after = cases[i].retry_after;
+      set_mock_body (body);
+      gvm_scan_node_manager_response_t *response =
+        gvm_scan_node_manager_cancel_instance (conn, "instance-123");
+      g_free (body);
+      set_mock_body (NULL);
+      assert_success_response (response, cases[i].status,
+                               GVM_SCAN_NODE_MANAGER_DATA_TYPE_INSTANCE);
+      assert_that (response->data.instance, is_not_null);
+      assert_that (response->data.instance->state,
+                   is_equal_to (cases[i].expected_state));
+      assert_that (response->data.instance->instance_id,
+                   is_equal_to_string ("instance-123"));
+      assert_that (
+        response->data.instance->scanner_server_certificate,
+        is_equal_to_string ("-----BEGIN CERTIFICATE-----\n"
+                            "server-leaf\n-----END CERTIFICATE-----\n"));
+      assert_that (response->retry_after, is_equal_to (cases[i].retry_after));
+      gvm_scan_node_manager_response_free (response);
+    }
+  gvm_scan_node_manager_connector_free (conn);
+}
+
+Ensure (node_manager, cancel_no_content_succeeds_without_instance)
+{
+  const gchar *bodies[] = {NULL, ""};
+  gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
+  mock_status = 204;
+  for (guint i = 0; i < G_N_ELEMENTS (bodies); i++)
+    {
+      set_mock_body (bodies[i]);
+      gvm_scan_node_manager_response_t *response =
+        gvm_scan_node_manager_cancel_instance (conn, "instance-123");
+      assert_success_response (response, 204,
+                               GVM_SCAN_NODE_MANAGER_DATA_TYPE_NONE);
+      assert_that (response->data.instance, is_null);
+      assert_that (response->retry_after, is_equal_to (0));
+      gvm_scan_node_manager_response_free (response);
+    }
+  gvm_scan_node_manager_connector_free (conn);
+}
+
+Ensure (node_manager, cancel_pending_rejects_invalid_body)
+{
+  const gchar *bodies[] = {NULL, "", "{", "[]", "null"};
+  gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
+  mock_status = 202;
+  for (guint i = 0; i < G_N_ELEMENTS (bodies); i++)
+    {
+      set_mock_body (bodies[i]);
+      gvm_scan_node_manager_response_t *response =
+        gvm_scan_node_manager_cancel_instance (conn, "instance-123");
+      assert_error_response (response, GVM_SCAN_NODE_MANAGER_INVALID_RESPONSE,
+                             202);
+      gvm_scan_node_manager_response_free (response);
     }
   gvm_scan_node_manager_connector_free (conn);
 }
@@ -952,7 +1031,14 @@ main (int argc, char **argv)
 
   add_test_with_context (suite, node_manager, http_errors_copy_retry_after);
   add_test_with_context (suite, node_manager,
-                         retry_after_is_zero_on_success_and_transport_failure);
+                         retry_after_on_delete_success_and_transport_failure);
+
+  add_test_with_context (suite, node_manager,
+                         cancel_returns_terminal_or_stopping_instance);
+  add_test_with_context (suite, node_manager,
+                         cancel_no_content_succeeds_without_instance);
+  add_test_with_context (suite, node_manager,
+                         cancel_pending_rejects_invalid_body);
 
   if (argc > 1)
     ret = run_single_test (suite, argv[1], reporter);
