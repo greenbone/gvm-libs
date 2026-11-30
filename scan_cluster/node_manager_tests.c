@@ -1290,6 +1290,158 @@ Ensure (node_manager, get_instances_next_resolves_relative_and_absolute_links)
   gvm_scan_node_manager_connector_free (conn);
 }
 
+Ensure (node_manager, cancel_all_instances_success)
+{
+  gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
+  gvm_scan_node_manager_connector_builder (
+    conn, GVM_SCAN_NODE_MANAGER_BASE_URL, "https://node-manager.example.test/");
+  gvm_scan_node_manager_connector_builder (conn, GVM_SCAN_NODE_MANAGER_CA_CERT,
+                                           "test-ca");
+  gvm_scan_node_manager_connector_builder (conn, GVM_SCAN_NODE_MANAGER_CERT,
+                                           "test-cert");
+  gvm_scan_node_manager_connector_builder (conn, GVM_SCAN_NODE_MANAGER_KEY,
+                                           "test-key");
+  mock_status = 202;
+  const struct
+  {
+    const gchar *body;
+    int count;
+  } cases[] = {{"{\"scheduled_count\":3}", 3},
+               {"{\"scheduled_count\":0}", 0},
+               {"{}", 0},
+               {"{\"scheduled_count\":2147483647}", G_MAXINT}};
+  for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
+    {
+      set_mock_body (cases[i].body);
+      gvm_scan_node_manager_response_t *response =
+        gvm_scan_node_manager_cancel_all_instances (conn);
+      assert_success_response (response, 202,
+                               GVM_SCAN_NODE_MANAGER_DATA_TYPE_INT);
+      assert_that (response->data.int_value, is_equal_to (cases[i].count));
+      assert_that (last_request.calls, is_equal_to (i + 1));
+      assert_that (
+        last_request.url,
+        is_equal_to_string ("https://node-manager.example.test/v1/instances"));
+      assert_that (last_request.method, is_equal_to (DELETE));
+      assert_that (last_request.payload, is_null);
+      assert_that (last_request.headers, is_null);
+      assert_that (last_request.ca_cert, is_equal_to_string ("test-ca"));
+      assert_that (last_request.cert, is_equal_to_string ("test-cert"));
+      assert_that (last_request.key, is_equal_to_string ("test-key"));
+      assert_that (last_request.socket_path, is_null);
+      assert_that (last_request.has_stream, is_equal_to (TRUE));
+      gvm_scan_node_manager_response_free (response);
+    }
+  gvm_scan_node_manager_connector_free (conn);
+}
+
+Ensure (node_manager, cancel_all_instances_validates_connector)
+{
+  gvm_scan_node_manager_connector_t conn =
+    gvm_scan_node_manager_connector_new ();
+  gvm_scan_node_manager_response_t *responses[] = {
+    gvm_scan_node_manager_cancel_all_instances (NULL),
+    gvm_scan_node_manager_cancel_all_instances (conn)};
+  for (guint i = 0; i < G_N_ELEMENTS (responses); i++)
+    {
+      assert_error_response (responses[i], GVM_SCAN_NODE_MANAGER_INVALID_VALUE,
+                             -1);
+      gvm_scan_node_manager_response_free (responses[i]);
+    }
+  gvm_scan_node_manager_connector_builder (conn, GVM_SCAN_NODE_MANAGER_BASE_URL,
+                                           "");
+  gvm_scan_node_manager_response_t *response =
+    gvm_scan_node_manager_cancel_all_instances (conn);
+  assert_error_response (response, GVM_SCAN_NODE_MANAGER_INVALID_VALUE, -1);
+  assert_that (last_request.calls, is_equal_to (0));
+  gvm_scan_node_manager_response_free (response);
+  gvm_scan_node_manager_connector_free (conn);
+}
+
+Ensure (node_manager, cancel_all_instances_rejects_invalid_result)
+{
+  const gchar *bodies[] = {NULL,
+                           "",
+                           "{",
+                           "[]",
+                           "null",
+                           "{\"scheduled_count\":null}",
+                           "{\"scheduled_count\":\"3\"}",
+                           "{\"scheduled_count\":true}",
+                           "{\"scheduled_count\":[]}",
+                           "{\"scheduled_count\":-1}",
+                           "{\"scheduled_count\":1.5}",
+                           "{\"scheduled_count\":2147483648}"};
+  gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
+  mock_status = 202;
+  for (guint i = 0; i < G_N_ELEMENTS (bodies); i++)
+    {
+      set_mock_body (bodies[i]);
+      gvm_scan_node_manager_response_t *response =
+        gvm_scan_node_manager_cancel_all_instances (conn);
+      assert_error_response (response, GVM_SCAN_NODE_MANAGER_INVALID_RESPONSE,
+                             202);
+      gvm_scan_node_manager_response_free (response);
+    }
+  const int statuses[] = {200, 201, 204};
+  set_mock_body ("{\"scheduled_count\":1}");
+  for (guint i = 0; i < G_N_ELEMENTS (statuses); i++)
+    {
+      mock_status = statuses[i];
+      gvm_scan_node_manager_response_t *response =
+        gvm_scan_node_manager_cancel_all_instances (conn);
+      assert_error_response (response, GVM_SCAN_NODE_MANAGER_INVALID_RESPONSE,
+                             statuses[i]);
+      gvm_scan_node_manager_response_free (response);
+    }
+  gvm_scan_node_manager_connector_free (conn);
+}
+
+Ensure (node_manager, cancel_all_instances_http_and_transport_errors)
+{
+  const struct
+  {
+    int status;
+    gvm_scan_node_manager_error_t error;
+  } cases[] = {{400, GVM_SCAN_NODE_MANAGER_MALFORMED_REQUEST},
+               {401, GVM_SCAN_NODE_MANAGER_ACCESS_DENIED},
+               {403, GVM_SCAN_NODE_MANAGER_ACCESS_DENIED},
+               {429, GVM_SCAN_NODE_MANAGER_TOO_MANY_REQUESTS},
+               {500, GVM_SCAN_NODE_MANAGER_SERVER_ERROR},
+               {-1, GVM_SCAN_NODE_MANAGER_CONNECTION_FAILED}};
+  gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
+  set_mock_body ("{\"title\":\"cleanup failed\"}");
+  for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
+    {
+      mock_status = cases[i].status;
+      gvm_scan_node_manager_response_t *response =
+        gvm_scan_node_manager_cancel_all_instances (conn);
+      assert_error_response (response, cases[i].error, cases[i].status);
+      if (cases[i].status != -1)
+        assert_that (response->error_message,
+                     is_equal_to_string ("cleanup failed"));
+      gvm_scan_node_manager_response_free (response);
+    }
+  mock_returns_null = TRUE;
+  gvm_scan_node_manager_response_t *response =
+    gvm_scan_node_manager_cancel_all_instances (conn);
+  assert_error_response (response, GVM_SCAN_NODE_MANAGER_CONNECTION_FAILED, -1);
+  gvm_scan_node_manager_response_free (response);
+  mock_returns_null = FALSE;
+  mock_status = 429;
+  mock_retry_after = 60;
+  set_mock_body (NULL);
+  response = gvm_scan_node_manager_cancel_all_instances (conn);
+  assert_that (response->error,
+               is_equal_to (GVM_SCAN_NODE_MANAGER_TOO_MANY_REQUESTS));
+  assert_that (response->http_status, is_equal_to (429));
+  assert_that (response->data_type,
+               is_equal_to (GVM_SCAN_NODE_MANAGER_DATA_TYPE_NONE));
+  assert_that (response->retry_after, is_equal_to (60));
+  gvm_scan_node_manager_response_free (response);
+  gvm_scan_node_manager_connector_free (conn);
+}
+
 /* Test suite. */
 int
 main (int argc, char **argv)
@@ -1362,6 +1514,14 @@ main (int argc, char **argv)
   add_test_with_context (
     suite, node_manager,
     get_instances_next_resolves_relative_and_absolute_links);
+
+  add_test_with_context (suite, node_manager, cancel_all_instances_success);
+  add_test_with_context (suite, node_manager,
+                         cancel_all_instances_validates_connector);
+  add_test_with_context (suite, node_manager,
+                         cancel_all_instances_rejects_invalid_result);
+  add_test_with_context (suite, node_manager,
+                         cancel_all_instances_http_and_transport_errors);
 
   if (argc > 1)
     ret = run_single_test (suite, argv[1], reporter);

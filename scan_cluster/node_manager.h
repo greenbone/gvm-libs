@@ -109,6 +109,7 @@ typedef enum {
   GVM_SCAN_NODE_MANAGER_DATA_TYPE_NONE = 0,
   GVM_SCAN_NODE_MANAGER_DATA_TYPE_INSTANCE,
   GVM_SCAN_NODE_MANAGER_DATA_TYPE_INSTANCE_LIST,
+  GVM_SCAN_NODE_MANAGER_DATA_TYPE_INT,
 } gvm_scan_node_manager_data_type_t;
 
 /**
@@ -129,6 +130,7 @@ gvm_scan_cluster_instance_list_free ( gvm_scan_cluster_instance_list_t *);
 typedef union {
   gvm_scan_cluster_instance_t *instance;
   gvm_scan_cluster_instance_list_t *instance_list;
+  int int_value;
 } gvm_scan_node_manager_data_t;
 
 /**
@@ -189,5 +191,8 @@ gvm_scan_node_manager_create_instance (gvm_scan_node_manager_connector_t,
 gvm_scan_node_manager_response_t *
 gvm_scan_node_manager_cancel_instance (gvm_scan_node_manager_connector_t,
                                        const char *);
+
+gvm_scan_node_manager_response_t *
+gvm_scan_node_manager_cancel_all_instances (gvm_scan_node_manager_connector_t);
 
 #endif /* ifndef _GVM_SCAN_CLUSTER_NODE_MANAGER_H */
