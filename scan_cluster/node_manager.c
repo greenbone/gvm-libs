@@ -426,6 +426,7 @@ gvm_scan_node_manager_response_free (gvm_scan_node_manager_response_t *resp)
   switch (resp->data_type)
   { 
     case GVM_SCAN_NODE_MANAGER_DATA_TYPE_NONE:
+    case GVM_SCAN_NODE_MANAGER_DATA_TYPE_INT:
       break;
     case GVM_SCAN_NODE_MANAGER_DATA_TYPE_INSTANCE:
       gvm_scan_cluster_instance_free (resp->data.instance);
@@ -927,5 +928,58 @@ gvm_scan_node_manager_cancel_instance (gvm_scan_node_manager_connector_t conn,
 
   gvm_http_response_free (http_response);
   resp->error = GVM_SCAN_NODE_MANAGER_OK;
+  return resp;
+}
+
+/**
+ * @brief Schedule cleanup of all active instances for the authenticated
+ * license.
+ *
+ * The number of newly scheduled cleanups is returned as int_value
+ * in the response. If the count is absent, int_value is zero.
+ *
+ * @param[in] conn The node manager connector.
+ *
+ * @return The node manager response containing the count on success,
+ *         or an error. It must be freed with
+ *         gvm_scan_node_manager_response_free().
+ */
+gvm_scan_node_manager_response_t *
+gvm_scan_node_manager_cancel_all_instances (
+  gvm_scan_node_manager_connector_t conn)
+{
+  gvm_scan_node_manager_response_t *resp =
+    gvm_scan_node_manager_response_new ();
+  if (!conn || !conn->base_url || !*conn->base_url)
+    {
+      resp->error = GVM_SCAN_NODE_MANAGER_INVALID_VALUE;
+      return resp;
+    }
+
+  GString *url = gvm_scan_node_manager_instance_collection_url (conn->base_url);
+  gvm_http_response_t *http = gvm_scan_node_manager_send_http_request (
+    conn, DELETE, url->str, NULL, NULL);
+  g_string_free (url, TRUE);
+
+  cJSON *json = NULL;
+  if (gvm_scan_node_manager_check_http_response (__func__, http, resp, &json)
+      == GVM_SCAN_NODE_MANAGER_OK)
+    {
+      cJSON *count = cJSON_GetObjectItem (json, "scheduled_count");
+      if (resp->http_status != 202
+          || (count
+              && (!cJSON_IsNumber (count) || count->valuedouble < 0
+                  || count->valuedouble > G_MAXINT
+                  || count->valuedouble != count->valueint)))
+        resp->error = GVM_SCAN_NODE_MANAGER_INVALID_RESPONSE;
+      else
+        {
+          resp->data_type = GVM_SCAN_NODE_MANAGER_DATA_TYPE_INT;
+          resp->data.int_value =
+            gvm_json_obj_int (json, "scheduled_count");
+        }
+    }
+  cJSON_Delete (json);
+  gvm_http_response_free (http);
   return resp;
 }
