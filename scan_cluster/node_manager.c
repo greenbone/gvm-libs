@@ -765,10 +765,26 @@ gvm_scan_node_manager_get_instances_next (
 }
 
 /**
+ * @brief Check whether an instance ID is a lowercase UUID string.
+ *
+ * @param[in] id The instance ID to validate. May be NULL.
+ *
+ * @return TRUE if id is a lowercase UUID string, FALSE otherwise.
+ */
+static gboolean
+gvm_scan_node_manager_instance_id_valid (const char *id)
+{
+  return id
+         && g_regex_match_simple ("\\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-"
+                                  "[0-9a-f]{4}-[0-9a-f]{12}\\z",
+                                  id, 0, 0);
+}
+
+/**
  * @brief Get an scan instance from the node manager given its ID.
  *
  * @param[in] conn The node manager connector.
- * @param[in] id   The ID of the instance to get.
+ * @param[in] id   The lowercase UUID of the instance to get.
  *
  * @return The node manager response containing instance info on success.
  */
@@ -783,7 +799,7 @@ gvm_scan_node_manager_get_instance (gvm_scan_node_manager_connector_t conn,
 
   gvm_scan_node_manager_response_t *resp = gvm_scan_node_manager_response_new ();
 
-  if (conn == NULL || id == NULL)
+  if (conn == NULL || !gvm_scan_node_manager_instance_id_valid (id))
     {
       resp->error = GVM_SCAN_NODE_MANAGER_INVALID_VALUE;
       return resp;
@@ -890,7 +906,7 @@ gvm_scan_node_manager_create_instance (gvm_scan_node_manager_connector_t conn,
  * @brief Cancel a scan instance given its ID.
  *
  * @param[in] conn The node manager connector.
- * @param[in] instance_id The ID of the instance to cancel.
+ * @param[in] instance_id The lowercase UUID of the instance to cancel.
  *
  * @return The node manager response, including instance data for HTTP 200/202
  *         and no instance data for HTTP 204.
@@ -907,7 +923,7 @@ gvm_scan_node_manager_cancel_instance (gvm_scan_node_manager_connector_t conn,
 
   gvm_scan_node_manager_response_t *resp = gvm_scan_node_manager_response_new ();
 
-  if (!conn || !instance_id)
+  if (!conn || !gvm_scan_node_manager_instance_id_valid (instance_id))
     {
       resp->error = GVM_SCAN_NODE_MANAGER_INVALID_VALUE;
       return resp;

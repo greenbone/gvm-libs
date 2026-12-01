@@ -13,7 +13,7 @@
 #include <limits.h>
 
 static const gchar instance_json[] =
-  "{\"instanceId\":\"instance-123\","
+  "{\"instanceId\":\"12345678-9abc-4def-8123-456789abcdef\","
   "\"baseUrl\":\"https://scanner.example.test\","
   "\"scannerServerCertificate\":\"-----BEGIN CERTIFICATE-----\\n"
   "server-leaf\\n-----END CERTIFICATE-----\\n\","
@@ -154,7 +154,8 @@ assert_instance_response (gvm_scan_node_manager_response_t *response,
                            GVM_SCAN_NODE_MANAGER_DATA_TYPE_INSTANCE);
   gvm_scan_cluster_instance_t *instance = response->data.instance;
   assert_that (instance, is_not_null);
-  assert_that (instance->instance_id, is_equal_to_string ("instance-123"));
+  assert_that (instance->instance_id,
+               is_equal_to_string ("12345678-9abc-4def-8123-456789abcdef"));
   assert_that (instance->base_url,
                is_equal_to_string ("https://scanner.example.test"));
   assert_that (instance->scanner_server_certificate,
@@ -183,13 +184,15 @@ Ensure (node_manager, get_instance_success)
                                            "test-client-key");
 
   gvm_scan_node_manager_response_t *response =
-    gvm_scan_node_manager_get_instance (conn, "instance-123");
+    gvm_scan_node_manager_get_instance (conn,
+      "12345678-9abc-4def-8123-456789abcdef");
 
   assert_that (last_request.calls, is_equal_to (1));
   assert_that (last_request.method, is_equal_to (GET));
   assert_that (last_request.url,
                is_equal_to_string ("https://node-manager.example.test/v1/"
-                                   "instances/instance-123"));
+                                   "instances/"
+                                   "12345678-9abc-4def-8123-456789abcdef"));
   assert_that (last_request.payload, is_null);
   assert_that (last_request.headers, is_null);
   assert_that (last_request.ca_cert, is_equal_to_string ("test-ca"));
@@ -250,13 +253,15 @@ Ensure (node_manager, cancel_instance_success)
   mock_retry_after = 30;
 
   gvm_scan_node_manager_response_t *response =
-    gvm_scan_node_manager_cancel_instance (conn, "instance-123");
+    gvm_scan_node_manager_cancel_instance (conn,
+      "12345678-9abc-4def-8123-456789abcdef");
 
   assert_that (last_request.calls, is_equal_to (1));
   assert_that (last_request.method, is_equal_to (DELETE));
   assert_that (last_request.url,
                is_equal_to_string ("https://node-manager.example.test/v1/"
-                                   "instances/instance-123"));
+                                   "instances/"
+                                   "12345678-9abc-4def-8123-456789abcdef"));
   assert_that (last_request.payload, is_null);
   assert_that (last_request.headers, is_null);
   assert_instance_response (response, 202);
@@ -274,13 +279,15 @@ request_for_method (gvm_scan_node_manager_connector_t conn,
   switch (method)
     {
     case GET:
-      return gvm_scan_node_manager_get_instance (conn, "instance-123");
+      return gvm_scan_node_manager_get_instance (conn,
+        "12345678-9abc-4def-8123-456789abcdef");
     case POST:
       return gvm_scan_node_manager_create_instance (
         conn, GVM_SCAN_CLUSTER_INSTANCE_TYPE_INFRASTRUCTURE, "certificate",
         "request-123");
     case DELETE:
-      return gvm_scan_node_manager_cancel_instance (conn, "instance-123");
+      return gvm_scan_node_manager_cancel_instance (conn,
+        "12345678-9abc-4def-8123-456789abcdef");
     default:
       fail_test ("Unsupported test method");
       return NULL;
@@ -514,7 +521,7 @@ Ensure (node_manager, response_owns_instance_lists_and_error_message)
           list->instances[i] = gvm_scan_cluster_instance_from_cjson (json);
           cJSON_Delete (json);
           assert_that (list->instances[i]->instance_id,
-                       is_equal_to_string ("instance-123"));
+                       is_equal_to_string ("12345678-9abc-4def-8123-456789abcdef"));
         }
       gvm_scan_node_manager_response_free (response);
     }
@@ -530,9 +537,11 @@ Ensure (node_manager, invalid_arguments_do_not_send_requests)
 {
   gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
   gvm_scan_node_manager_response_t *responses[] = {
-    gvm_scan_node_manager_get_instance (NULL, "id"),
+    gvm_scan_node_manager_get_instance (NULL,
+      "12345678-9abc-4def-8123-456789abcdef"),
     gvm_scan_node_manager_get_instance (conn, NULL),
-    gvm_scan_node_manager_cancel_instance (NULL, "id"),
+    gvm_scan_node_manager_cancel_instance (NULL,
+      "12345678-9abc-4def-8123-456789abcdef"),
     gvm_scan_node_manager_cancel_instance (conn, NULL),
     gvm_scan_node_manager_create_instance (
       NULL, GVM_SCAN_CLUSTER_INSTANCE_TYPE_INFRASTRUCTURE, "cert", "key"),
@@ -765,23 +774,32 @@ Ensure (node_manager, json_parsing_respects_response_length)
   gvm_scan_node_manager_connector_free (conn);
 }
 
-Ensure (node_manager, get_and_cancel_escape_path_segments)
+Ensure (node_manager, get_and_cancel_reject_invalid_instance_ids)
 {
-  const gchar *ids[] = {"space /?#%", "Gr\303\274n"};
-  const gchar *urls[] = {
-    "https://node-manager.example.test/v1/instances/space%20%2F%3F%23%25",
-    "https://node-manager.example.test/v1/instances/Gr%C3%BCn"};
+  const gchar *ids[] = {
+    NULL, "", "instance-123", "space /?#%", "Gr\303\274n",
+    "12345678-9ABC-4DEF-8123-456789ABCDEF",
+    "12345678-9abc-4def-8123-456789abcdeF",
+    "123456789abc4def8123456789abcdef",
+    "{12345678-9abc-4def-8123-456789abcdef}",
+    "12345678-9abc-4def-8123-456789abcde",
+    "12345678-9abc-4def-8123-456789abcdef0",
+    "12345678_9abc-4def-8123-456789abcdef",
+    "1234567-89abc-4def-8123-456789abcdef",
+    "12345678-9abc-4def-8123-456789abcdeg",
+    "12345678-9abc-4def-8123-456789abcdef\n",
+    " 12345678-9abc-4def-8123-456789abcdef"};
   gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
   for (guint i = 0; i < G_N_ELEMENTS (ids); i++)
     {
       gvm_scan_node_manager_response_t *response =
         gvm_scan_node_manager_get_instance (conn, ids[i]);
-      assert_that (last_request.url, is_equal_to_string (urls[i]));
-      assert_instance_response (response, 200);
+      assert_error_response (response, GVM_SCAN_NODE_MANAGER_INVALID_VALUE, -1);
+      assert_that (last_request.calls, is_equal_to (0));
       gvm_scan_node_manager_response_free (response);
       response = gvm_scan_node_manager_cancel_instance (conn, ids[i]);
-      assert_that (last_request.url, is_equal_to_string (urls[i]));
-      assert_instance_response (response, 200);
+      assert_error_response (response, GVM_SCAN_NODE_MANAGER_INVALID_VALUE, -1);
+      assert_that (last_request.calls, is_equal_to (0));
       gvm_scan_node_manager_response_free (response);
     }
   gvm_scan_node_manager_connector_free (conn);
@@ -844,14 +862,15 @@ Ensure (node_manager, transport_options_forwarded_for_all_requests)
   gvm_scan_node_manager_connector_free (conn);
 }
 
-Ensure (node_manager, normalized_base_url_and_empty_id)
+Ensure (node_manager, normalized_base_url_and_valid_instance_id)
 {
-  /* The APIs still accept empty IDs after the base URL is normalized. */
   const gchar *bases[] = {"https://node-manager.example.test/",
                           " https://node-manager.example.test/prefix/// "};
   const gchar *expected[] = {
-    "https://node-manager.example.test/v1/instances/",
-    "https://node-manager.example.test/prefix/v1/instances/"};
+    "https://node-manager.example.test/v1/instances/"
+    "12345678-9abc-4def-8123-456789abcdef",
+    "https://node-manager.example.test/prefix/v1/instances/"
+    "12345678-9abc-4def-8123-456789abcdef"};
   gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
   for (guint i = 0; i < G_N_ELEMENTS (bases); i++)
     {
@@ -859,11 +878,13 @@ Ensure (node_manager, normalized_base_url_and_empty_id)
                      conn, GVM_SCAN_NODE_MANAGER_BASE_URL, bases[i]),
                    is_equal_to (GVM_SCAN_NODE_MANAGER_OK));
       gvm_scan_node_manager_response_t *response =
-        gvm_scan_node_manager_get_instance (conn, "");
+        gvm_scan_node_manager_get_instance (conn,
+          "12345678-9abc-4def-8123-456789abcdef");
       assert_that (last_request.url, is_equal_to_string (expected[i]));
       assert_instance_response (response, 200);
       gvm_scan_node_manager_response_free (response);
-      response = gvm_scan_node_manager_cancel_instance (conn, "");
+      response = gvm_scan_node_manager_cancel_instance (conn,
+        "12345678-9abc-4def-8123-456789abcdef");
       assert_that (last_request.url, is_equal_to_string (expected[i]));
       assert_instance_response (response, 200);
       gvm_scan_node_manager_response_free (response);
@@ -981,7 +1002,8 @@ Ensure (node_manager, cancel_returns_terminal_or_stopping_instance)
       mock_retry_after = cases[i].retry_after;
       set_mock_body (body);
       gvm_scan_node_manager_response_t *response =
-        gvm_scan_node_manager_cancel_instance (conn, "instance-123");
+        gvm_scan_node_manager_cancel_instance (conn,
+          "12345678-9abc-4def-8123-456789abcdef");
       g_free (body);
       set_mock_body (NULL);
       assert_success_response (response, cases[i].status,
@@ -990,7 +1012,7 @@ Ensure (node_manager, cancel_returns_terminal_or_stopping_instance)
       assert_that (response->data.instance->state,
                    is_equal_to (cases[i].expected_state));
       assert_that (response->data.instance->instance_id,
-                   is_equal_to_string ("instance-123"));
+                   is_equal_to_string ("12345678-9abc-4def-8123-456789abcdef"));
       assert_that (
         response->data.instance->scanner_server_certificate,
         is_equal_to_string ("-----BEGIN CERTIFICATE-----\n"
@@ -1010,7 +1032,8 @@ Ensure (node_manager, cancel_no_content_succeeds_without_instance)
     {
       set_mock_body (bodies[i]);
       gvm_scan_node_manager_response_t *response =
-        gvm_scan_node_manager_cancel_instance (conn, "instance-123");
+        gvm_scan_node_manager_cancel_instance (conn,
+          "12345678-9abc-4def-8123-456789abcdef");
       assert_success_response (response, 204,
                                GVM_SCAN_NODE_MANAGER_DATA_TYPE_NONE);
       assert_that (response->data.instance, is_null);
@@ -1029,7 +1052,8 @@ Ensure (node_manager, cancel_pending_rejects_invalid_body)
     {
       set_mock_body (bodies[i]);
       gvm_scan_node_manager_response_t *response =
-        gvm_scan_node_manager_cancel_instance (conn, "instance-123");
+        gvm_scan_node_manager_cancel_instance (conn,
+          "12345678-9abc-4def-8123-456789abcdef");
       assert_error_response (response, GVM_SCAN_NODE_MANAGER_INVALID_RESPONSE,
                              202);
       gvm_scan_node_manager_response_free (response);
@@ -1537,14 +1561,14 @@ main (int argc, char **argv)
   add_test_with_context (suite, node_manager,
                          json_parsing_respects_response_length);
   add_test_with_context (suite, node_manager,
-                         get_and_cancel_escape_path_segments);
+                         get_and_cancel_reject_invalid_instance_ids);
   add_test_with_context (suite, node_manager,
                          repeated_requests_keep_responses_independent);
 
   add_test_with_context (suite, node_manager,
                          transport_options_forwarded_for_all_requests);
   add_test_with_context (suite, node_manager,
-                         normalized_base_url_and_empty_id);
+                         normalized_base_url_and_valid_instance_id);
 
   add_test_with_context (suite, node_manager, http_errors_copy_retry_after);
   add_test_with_context (suite, node_manager,
