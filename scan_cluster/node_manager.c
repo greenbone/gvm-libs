@@ -93,9 +93,18 @@ gvm_scan_node_manager_connector_builder (gvm_scan_node_manager_connector_t conn,
       conn->key = g_strdup ((char *) val);
       break;
     case GVM_SCAN_NODE_MANAGER_BASE_URL:
-      g_free (conn->base_url);
-      conn->base_url = g_strdup ((char *) val);
-      break;
+      {
+        gchar *base_url = g_strdup ((const gchar *) val);
+        if (!gvm_http_normalize_base_url (base_url,
+                                          GVM_HTTP_SCHEME_HTTP_HTTPS))
+          {
+            g_free (base_url);
+            return GVM_SCAN_NODE_MANAGER_INVALID_VALUE;
+          }
+        g_free (conn->base_url);
+        conn->base_url = base_url;
+        break;
+      }
     }
   return GVM_SCAN_NODE_MANAGER_OK;
 }
