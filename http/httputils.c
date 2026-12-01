@@ -927,7 +927,8 @@ gvm_http_response_stream_reset (gvm_http_response_stream_t s)
  *
  * @param[in,out] value Writable URL string, or NULL. Surrounding whitespace
  *                     and trailing slashes are removed on success. On failure,
- *                     the string is unchanged; ownership remains with the caller.
+ *                     the string is unchanged; ownership remains with the
+ *                     caller.
  * @param allowed_schemes Bit mask of allowed schemes (GVM_HTTP_SCHEME_*).
  *
  * @return TRUE for a valid URL normalized in place, FALSE on invalid input
@@ -958,7 +959,8 @@ gvm_http_normalize_base_url (gchar *value, gvm_http_scheme_t allowed_schemes)
   url = curl_url ();
   if (!url)
     goto out;
-  /* libcurl rejects whitespace, control characters, missing hosts and userinfo. */
+  /* libcurl rejects whitespace, control characters, missing hosts and userinfo.
+   */
   if (curl_url_set (url, CURLUPART_URL, normalized, CURLU_DISALLOW_USER)
         != CURLUE_OK
       || curl_url_get (url, CURLUPART_SCHEME, &part, 0) != CURLUE_OK)
