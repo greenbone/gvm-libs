@@ -762,8 +762,8 @@ main (int argc, char **argv)
   int ret;
   TestSuite *suite = create_test_suite ();
 
-  add_test_with_context (suite, gvm_http,
-                         normalize_base_url_trims_whitespace_and_trailing_slashes);
+  add_test_with_context (
+    suite, gvm_http, normalize_base_url_trims_whitespace_and_trailing_slashes);
   add_test_with_context (suite, gvm_http,
                          normalize_base_url_preserves_original_path_spelling);
   add_test_with_context (suite, gvm_http,
@@ -778,12 +778,11 @@ main (int argc, char **argv)
                          normalize_base_url_requires_valid_nonempty_host);
   add_test_with_context (suite, gvm_http,
                          normalize_base_url_rejects_credentials);
-  add_test_with_context (suite, gvm_http,
-                         normalize_base_url_rejects_queries);
-  add_test_with_context (suite, gvm_http,
-                         normalize_base_url_rejects_fragments);
-  add_test_with_context (suite, gvm_http,
-                         normalize_base_url_rejects_internal_whitespace_and_controls);
+  add_test_with_context (suite, gvm_http, normalize_base_url_rejects_queries);
+  add_test_with_context (suite, gvm_http, normalize_base_url_rejects_fragments);
+  add_test_with_context (
+    suite, gvm_http,
+    normalize_base_url_rejects_internal_whitespace_and_controls);
   add_test_with_context (suite, gvm_http,
                          normalize_base_url_rejects_invalid_ports);
   add_test_with_context (suite, gvm_http,
