@@ -345,6 +345,7 @@ gvm_scan_node_manager_send_http_request (gvm_scan_node_manager_connector_t conn,
   if (conn->stream_resp == NULL)
     conn->stream_resp = g_malloc0 (sizeof (struct gvm_http_response_stream));
   
+  gvm_http_response_stream_reset (conn->stream_resp);
   http_response = gvm_http_request_unix (url, http_method, payload, headers,
                                          conn->ca_cert, conn->cert, conn->key,
                                          NULL, conn->stream_resp);
