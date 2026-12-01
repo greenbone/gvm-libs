@@ -356,20 +356,26 @@ Ensure (node_manager, builder_copies_and_replaces_all_options)
     GVM_SCAN_NODE_MANAGER_KEY, GVM_SCAN_NODE_MANAGER_BASE_URL};
   for (guint i = 0; i < G_N_ELEMENTS (options); i++)
     {
-      gchar value[] = "original";
+      const gchar *original = options[i] == GVM_SCAN_NODE_MANAGER_BASE_URL
+                                ? "https://original.example.test" : "original";
+      const gchar *replacement = options[i] == GVM_SCAN_NODE_MANAGER_BASE_URL
+                                   ? "https://replacement.example.test"
+                                   : "replacement";
+      gchar *value = g_strdup (original);
       assert_that (
         gvm_scan_node_manager_connector_builder (conn, options[i], value),
         is_equal_to (GVM_SCAN_NODE_MANAGER_OK));
       value[0] = 'X';
-      assert_that (*fields[i], is_equal_to_string ("original"));
+      assert_that (*fields[i], is_equal_to_string (original));
+      g_free (value);
       assert_that (gvm_scan_node_manager_connector_builder (conn, options[i],
-                                                            "replacement"),
+                                                            replacement),
                    is_equal_to (GVM_SCAN_NODE_MANAGER_OK));
-      assert_that (*fields[i], is_equal_to_string ("replacement"));
+      assert_that (*fields[i], is_equal_to_string (replacement));
       assert_that (
         gvm_scan_node_manager_connector_builder (conn, options[i], NULL),
         is_equal_to (GVM_SCAN_NODE_MANAGER_INVALID_VALUE));
-      assert_that (*fields[i], is_equal_to_string ("replacement"));
+      assert_that (*fields[i], is_equal_to_string (replacement));
     }
   assert_that (gvm_scan_node_manager_connector_builder (
                  NULL, GVM_SCAN_NODE_MANAGER_BASE_URL, "url"),
@@ -380,6 +386,55 @@ Ensure (node_manager, builder_copies_and_replaces_all_options)
   assert_that (gvm_scan_node_manager_connector_builder (
                  conn, GVM_SCAN_NODE_MANAGER_BASE_URL + 1, "value"),
                is_equal_to (GVM_SCAN_NODE_MANAGER_INVALID_OPT));
+  assert_that (last_request.calls, is_equal_to (0));
+  gvm_scan_node_manager_connector_free (conn);
+}
+
+Ensure (node_manager, builder_validates_and_normalizes_base_url)
+{
+  const struct
+  {
+    const gchar *value;
+    const gchar *expected;
+  } valid[] = {
+    {"http://node-manager.example.test", "http://node-manager.example.test"},
+    {" https://node-manager.example.test/// \t\r\n",
+     "https://node-manager.example.test"},
+    {"https://node-manager.example.test:8443/prefix///",
+     "https://node-manager.example.test:8443/prefix"}};
+  const gchar *invalid[] = {
+    NULL, "", " \t\r\n", "/prefix", "node-manager.example.test",
+    "https://", "ftp://node-manager.example.test",
+    "https://user:pass@node-manager.example.test",
+    "https://node-manager.example.test?", "https://node-manager.example.test#",
+    "https://node-manager.example.test/path with spaces",
+    "https://node-manager.example.test:0",
+    "https://node-manager.example.test:65536"};
+  gvm_scan_node_manager_connector_t conn =
+    gvm_scan_node_manager_connector_new ();
+
+  /* Rejected values must leave both new and configured connectors intact. */
+  for (guint i = 0; i < G_N_ELEMENTS (invalid); i++)
+    {
+      assert_that (gvm_scan_node_manager_connector_builder (
+                     conn, GVM_SCAN_NODE_MANAGER_BASE_URL, invalid[i]),
+                   is_equal_to (GVM_SCAN_NODE_MANAGER_INVALID_VALUE));
+      assert_that (conn->base_url, is_null);
+    }
+  for (guint i = 0; i < G_N_ELEMENTS (valid); i++)
+    {
+      assert_that (gvm_scan_node_manager_connector_builder (
+                     conn, GVM_SCAN_NODE_MANAGER_BASE_URL, valid[i].value),
+                   is_equal_to (GVM_SCAN_NODE_MANAGER_OK));
+      assert_that (conn->base_url, is_equal_to_string (valid[i].expected));
+      for (guint j = 0; j < G_N_ELEMENTS (invalid); j++)
+        {
+          assert_that (gvm_scan_node_manager_connector_builder (
+                         conn, GVM_SCAN_NODE_MANAGER_BASE_URL, invalid[j]),
+                       is_equal_to (GVM_SCAN_NODE_MANAGER_INVALID_VALUE));
+          assert_that (conn->base_url, is_equal_to_string (valid[i].expected));
+        }
+    }
   assert_that (last_request.calls, is_equal_to (0));
   gvm_scan_node_manager_connector_free (conn);
 }
@@ -789,15 +844,14 @@ Ensure (node_manager, transport_options_forwarded_for_all_requests)
   gvm_scan_node_manager_connector_free (conn);
 }
 
-Ensure (node_manager, base_url_and_empty_id_characterization)
+Ensure (node_manager, normalized_base_url_and_empty_id)
 {
-  /* Preserve current concatenation; URL normalization is a separate change.
-   * The builder accepts empty strings and the APIs accept empty IDs. A missing
-   * base URL is covered by connector defaults, without asserting a usable URL
-   * or successful connection for an unconfigured connector. */
-  const gchar *bases[] = {"", "https://node-manager.example.test/"};
+  /* The APIs still accept empty IDs after the base URL is normalized. */
+  const gchar *bases[] = {"https://node-manager.example.test/",
+                          " https://node-manager.example.test/prefix/// "};
   const gchar *expected[] = {
-    "/v1/instances/", "https://node-manager.example.test//v1/instances/"};
+    "https://node-manager.example.test/v1/instances/",
+    "https://node-manager.example.test/prefix/v1/instances/"};
   gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
   for (guint i = 0; i < G_N_ELEMENTS (bases); i++)
     {
@@ -1348,8 +1402,10 @@ Ensure (node_manager, cancel_all_instances_validates_connector)
                              -1);
       gvm_scan_node_manager_response_free (responses[i]);
     }
-  gvm_scan_node_manager_connector_builder (conn, GVM_SCAN_NODE_MANAGER_BASE_URL,
-                                           "");
+  assert_that (gvm_scan_node_manager_connector_builder (
+                 conn, GVM_SCAN_NODE_MANAGER_BASE_URL, ""),
+               is_equal_to (GVM_SCAN_NODE_MANAGER_INVALID_VALUE));
+  assert_that (conn->base_url, is_null);
   gvm_scan_node_manager_response_t *response =
     gvm_scan_node_manager_cancel_all_instances (conn);
   assert_error_response (response, GVM_SCAN_NODE_MANAGER_INVALID_VALUE, -1);
@@ -1461,6 +1517,8 @@ main (int argc, char **argv)
                          allocation_defaults_and_null_cleanup);
   add_test_with_context (suite, node_manager,
                          builder_copies_and_replaces_all_options);
+  add_test_with_context (suite, node_manager,
+                         builder_validates_and_normalizes_base_url);
   add_test_with_context (suite, node_manager, instance_type_conversions);
   add_test_with_context (suite, node_manager, instance_state_conversions);
   add_test_with_context (suite, node_manager,
@@ -1486,7 +1544,7 @@ main (int argc, char **argv)
   add_test_with_context (suite, node_manager,
                          transport_options_forwarded_for_all_requests);
   add_test_with_context (suite, node_manager,
-                         base_url_and_empty_id_characterization);
+                         normalized_base_url_and_empty_id);
 
   add_test_with_context (suite, node_manager, http_errors_copy_retry_after);
   add_test_with_context (suite, node_manager,
