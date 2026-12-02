@@ -8,8 +8,6 @@
  * @brief API for Scan Cluster Node manager.
  */
 
-#define _XOPEN_SOURCE
-
 #include "node_manager.h"
 
 #include "../http/httputils.h"
@@ -129,7 +127,6 @@ gvm_scan_node_manager_connector_free ( gvm_scan_node_manager_connector_t conn)
   g_free (conn->base_url);
   gvm_http_response_stream_free (conn->stream_resp);
   g_free (conn);
-  conn = NULL;
 }
 
 /**
@@ -157,6 +154,9 @@ gvm_scan_cluster_instance_new (void)
 void
 gvm_scan_cluster_instance_free (gvm_scan_cluster_instance_t *instance)
 {
+  if (!instance)
+    return;
+
   g_free (instance->instance_id);
   g_free (instance->base_url);
   g_free (instance->created_at);
@@ -492,7 +492,7 @@ gvm_scan_node_manager_check_http_response (const char *caller_name,
                 {
                   resp->error_message = g_strdup (title);
                 }
-            };
+            }
           cJSON_Delete (err_json);
         }
       return resp->error;
@@ -799,7 +799,8 @@ gvm_scan_node_manager_get_instance (gvm_scan_node_manager_connector_t conn,
 
   gvm_scan_node_manager_response_t *resp = gvm_scan_node_manager_response_new ();
 
-  if (conn == NULL || !gvm_scan_node_manager_instance_id_valid (id))
+  if (conn == NULL || !conn->base_url || !*conn->base_url
+      || !gvm_scan_node_manager_instance_id_valid (id))
     {
       resp->error = GVM_SCAN_NODE_MANAGER_INVALID_VALUE;
       return resp;
@@ -854,11 +855,11 @@ gvm_scan_node_manager_create_instance (gvm_scan_node_manager_connector_t conn,
 
   gvm_http_response_t *http_response = NULL;
   gvm_scan_node_manager_error_t err = GVM_SCAN_NODE_MANAGER_INTERNAL_ERROR;
-  cJSON *json;
+  cJSON *json = NULL;
 
   gvm_scan_node_manager_response_t *resp = gvm_scan_node_manager_response_new ();
 
-  if (conn == NULL 
+  if (conn == NULL || !conn->base_url || !*conn->base_url
       || type != GVM_SCAN_CLUSTER_INSTANCE_TYPE_INFRASTRUCTURE
       || scanner_client_certificate == NULL
       || idempotency_key == NULL)
@@ -923,7 +924,8 @@ gvm_scan_node_manager_cancel_instance (gvm_scan_node_manager_connector_t conn,
 
   gvm_scan_node_manager_response_t *resp = gvm_scan_node_manager_response_new ();
 
-  if (!conn || !gvm_scan_node_manager_instance_id_valid (instance_id))
+  if (!conn || !conn->base_url || !*conn->base_url
+      || !gvm_scan_node_manager_instance_id_valid (instance_id))
     {
       resp->error = GVM_SCAN_NODE_MANAGER_INVALID_VALUE;
       return resp;
