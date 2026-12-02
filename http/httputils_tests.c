@@ -449,7 +449,6 @@ Ensure (gvm_http, multi_new_returns_null_when_multi_init_fails)
   multi_init_use_real = FALSE;
   gvm_http_multi_t *multi = gvm_http_multi_new ();
   multi_init_use_real = TRUE;
-  mock_perform_result = CURLE_OK;
   mock_http_status = 200;
   mock_retry_after = 0;
   mock_retry_after_result = CURLE_OK;
