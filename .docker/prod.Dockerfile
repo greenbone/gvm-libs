@@ -1,3 +1,4 @@
+FROM ghcr.io/greenbone/gvm-auth-lib:latest AS gvm_auth
 FROM debian:stable-slim AS build
 
 ARG DEBIAN_FRONTEND=noninteractive
@@ -20,6 +21,7 @@ RUN --mount=type=bind,source=.github,target=/source/ \
   /source/runtime-dependencies.stable.list \
   && rm -rf /var/lib/apt/lists/*
 
+COPY --from=gvm_auth /install/ /
 COPY --from=build /install/ /
 
 RUN ldconfig
