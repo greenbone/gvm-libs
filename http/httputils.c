@@ -378,6 +378,13 @@ gvm_http_request_internal (const gchar *url, gvm_http_method_t method,
     {
       curl_easy_getinfo (http->handler, CURLINFO_RESPONSE_CODE,
                          &http_response->http_status);
+
+      /* libcurl handles both delay-seconds and HTTP-date Retry-After values.
+       * Older versions can return negative delays for dates in the past. */
+      curl_off_t retry_after = 0;
+      if (curl_easy_getinfo (http->handler, CURLINFO_RETRY_AFTER, &retry_after)
+          == CURLE_OK)
+        http_response->retry_after = (int) CLAMP (retry_after, 0, G_MAXINT);
     }
   else
     {
@@ -908,4 +915,77 @@ gvm_http_response_stream_reset (gvm_http_response_stream_t s)
       s->length = 0;
       s->data = g_malloc0 (s->length + 1);
     }
+}
+
+/**
+ * @brief Validate a base URL as used by GVM HTTP APIs.
+ *
+ * Expects an absolute HTTP(S) URL with an allowed scheme and a non-empty host,
+ * without credentials, query, fragment, internal whitespace or control
+ * characters. An explicit port must be a number from 1 to 65535. An optional
+ * path is preserved, except for trailing slashes.
+ *
+ * @param[in,out] value Writable URL string, or NULL. Surrounding whitespace
+ *                     and trailing slashes are removed on success. On failure,
+ *                     the string is unchanged; ownership remains with the
+ *                     caller.
+ * @param allowed_schemes Bit mask of allowed schemes (GVM_HTTP_SCHEME_*).
+ *
+ * @return TRUE for a valid URL normalized in place, FALSE on invalid input
+ *         or a libcurl initialization/parsing failure.
+ */
+gboolean
+gvm_http_normalize_base_url (gchar *value, gvm_http_scheme_t allowed_schemes)
+{
+  CURLU *url = NULL;
+  gchar *normalized;
+  gchar *part = NULL;
+  const gchar *authority, *authority_end;
+  gboolean valid = FALSE;
+
+  if (!value || !*value)
+    return FALSE;
+  normalized = g_strstrip (g_strdup (value));
+  /* Reject even empty query and fragment components. */
+  if (strpbrk (normalized, "?#") || !strstr (normalized, "://"))
+    goto out;
+  authority = strstr (normalized, "://") + 3;
+  authority_end = strchr (authority, '/');
+  if (!authority_end)
+    authority_end = normalized + strlen (normalized);
+  /* libcurl accepts an explicitly empty port; our contract requires digits. */
+  if (authority_end > authority && authority_end[-1] == ':')
+    goto out;
+  url = curl_url ();
+  if (!url)
+    goto out;
+  /* libcurl rejects whitespace, control characters, missing hosts and userinfo.
+   */
+  if (curl_url_set (url, CURLUPART_URL, normalized, CURLU_DISALLOW_USER)
+        != CURLUE_OK
+      || curl_url_get (url, CURLUPART_SCHEME, &part, 0) != CURLUE_OK)
+    goto out;
+  valid = ((allowed_schemes & GVM_HTTP_SCHEME_HTTP)
+           && g_ascii_strcasecmp (part, "http") == 0)
+          || ((allowed_schemes & GVM_HTTP_SCHEME_HTTPS)
+              && g_ascii_strcasecmp (part, "https") == 0);
+  curl_free (part);
+  part = NULL;
+  if (!valid)
+    goto out;
+  if (curl_url_get (url, CURLUPART_PORT, &part, 0) == CURLUE_OK
+      && g_ascii_strtoull (part, NULL, 10) == 0)
+    valid = FALSE;
+  if (valid)
+    {
+      gsize length = strlen (normalized);
+      while (length && normalized[length - 1] == '/')
+        normalized[--length] = '\0';
+      memcpy (value, normalized, length + 1);
+    }
+out:
+  curl_free (part);
+  curl_url_cleanup (url);
+  g_free (normalized);
+  return valid;
 }
