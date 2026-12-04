@@ -1,5 +1,6 @@
 libcjson1
 libcrypt1
+libcurl4
 libgcrypt20
 libglib2.0-0
 libgnutls30
