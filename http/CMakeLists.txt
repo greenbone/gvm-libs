@@ -59,7 +59,7 @@ if(BUILD_TESTS)
     ${CJSON_LDFLAGS}
     ${CURL_LDFLAGS}
     ${LINKER_HARDENING_FLAGS}
-    "-Wl,-wrap,curl_easy_setopt,-wrap,curl_multi_init"
+    "-Wl,-wrap,curl_easy_setopt,-wrap,curl_multi_init,-wrap,curl_easy_perform,-wrap,curl_easy_getinfo"
   )
 endif(BUILD_TESTS)
 

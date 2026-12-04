@@ -50,6 +50,16 @@ typedef enum
   PATCH
 } gvm_http_method_t;
 
+/**
+ * @brief Allowed URL schemes, usable as a bit mask.
+ */
+typedef enum
+{
+  GVM_HTTP_SCHEME_HTTP = 1 << 0,
+  GVM_HTTP_SCHEME_HTTPS = 1 << 1,
+  GVM_HTTP_SCHEME_HTTP_HTTPS = GVM_HTTP_SCHEME_HTTP | GVM_HTTP_SCHEME_HTTPS
+} gvm_http_scheme_t;
+
 typedef enum
 {
   GVM_HTTP_OK,
@@ -111,7 +121,13 @@ typedef struct
                               ///< if present.
 
   gvm_http_t *http; ///< The HTTP request (easy handle wrapper).
+
+  int retry_after; ///< Retry-After delay in seconds, capped at G_MAXINT;
+                   ///< zero if absent, invalid, elapsed, or unavailable.
 } gvm_http_response_t;
+
+gboolean
+gvm_http_normalize_base_url (gchar *value, gvm_http_scheme_t allowed_schemes);
 
 void
 gvm_http_free (gvm_http_t *http);

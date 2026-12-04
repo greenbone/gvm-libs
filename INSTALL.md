@@ -17,8 +17,8 @@ General build environment:
 
 Specific development libraries:
 
-* libcjson >= 1.7.14 (agent_controller, container_image_scanner, cyberark, http_scanner, openvasd, security_intelligence, util, web_application_scanner)
-* libcurl >= 7.83.0 (agent_controller, container_image_scanner, cyberark, http, http_scanner, openvasd, security_intelligence)
+* libcjson >= 1.7.14 (agent_controller, container_image_scanner, cyberark, http_scanner, openvasd, security_intelligence, util, web_application_scanner, scan_cluster)
+* libcurl >= 7.83.0 (agent_controller, container_image_scanner, cyberark, http, http_scanner, openvasd, security_intelligence, scan_cluster)
 * libgcrypt (util)
 * libgio >= 2.42 (util)
 * libglib >= 2.42 (all)
