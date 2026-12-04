@@ -37,6 +37,7 @@ free_credentials (credentials_t *credentials)
   g_free (credentials->role);
   g_free (credentials->severity_class);
   g_free (credentials->jwt);
+  g_free (credentials->refresh_token);
   memset (credentials, '\0', sizeof (*credentials));
 }
 

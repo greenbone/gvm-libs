@@ -7,7 +7,7 @@ cmake_minimum_required(VERSION 3.18)
 message("-- Configuring the Greenbone Vulnerability Management Libraries...")
 
 # VERSION: Always include major, minor and patch level.
-project(gvm-libs VERSION 23.18.1 LANGUAGES C)
+project(gvm-libs VERSION 23.20.1 LANGUAGES C)
 
 if(POLICY CMP0005)
   cmake_policy(SET CMP0005 NEW)
@@ -36,6 +36,7 @@ option(
   "Build active directory connector"
   ON
 )
+option(ENABLE_SCAN_CLUSTER "Build scan cluster connector" ON)
 
 if(NOT BUILD_STATIC)
   set(BUILD_SHARED ON)
@@ -318,6 +319,10 @@ if(BUILD_TESTS AND NOT SKIP_SRC)
     list(APPEND TESTS cyberark-test)
   endif(ENABLE_CREDENTIAL_STORES)
 
+  if(ENABLE_SCAN_CLUSTER)
+    list(APPEND TESTS node-manager-test)
+  endif(ENABLE_SCAN_CLUSTER)
+
   add_custom_target(tests DEPENDS ${TESTS})
 
   # Code coverage
@@ -369,6 +374,7 @@ if(NOT SKIP_SRC)
     OR ENABLE_CREDENTIAL_STORES
     OR ENABLE_SECURITY_INTELLIGENCE
     OR ENABLE_WEB_APPLICATION_SCANNER
+    OR ENABLE_SCAN_CLUSTER
   )
     add_subdirectory(http)
   endif(
@@ -377,6 +383,7 @@ if(NOT SKIP_SRC)
     OR ENABLE_CREDENTIAL_STORES
     OR ENABLE_SECURITY_INTELLIGENCE
     OR ENABLE_WEB_APPLICATION_SCANNER
+    OR ENABLE_SCAN_CLUSTER
   )
 
   if(ENABLE_OPENVASD)
@@ -408,6 +415,10 @@ if(NOT SKIP_SRC)
     add_subdirectory(ldap)
     add_subdirectory(ad_connector)
   endif(ENABLE_ACTIVE_DIRECTORY_INTEGRATION)
+
+  if(ENABLE_SCAN_CLUSTER)
+    add_subdirectory(scan_cluster)
+  endif(ENABLE_SCAN_CLUSTER)
 endif(NOT SKIP_SRC)
 
 ## Documentation
