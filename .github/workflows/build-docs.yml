@@ -8,17 +8,23 @@ on:
 jobs:
   generate-doc-and-upload-coverage:
     name: Build XML documentation and upload coverage
-    runs-on: ubuntu-latest
-    container: greenbone/doxygen
+    runs-on: ubuntu-24.04
     steps:
+      - name: Install documentation dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake doxygen graphviz build-essential git python3-venv
       - name: Run the c lang coverage action
         uses: greenbone/actions/doc-coverage-clang@v3
 
   generate-xml-doc:
     name: Generate documentation (XML)
-    runs-on: ubuntu-latest
-    container: greenbone/doxygen
+    runs-on: ubuntu-24.04
     steps:
+      - name: Install documentation dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake doxygen graphviz build-essential git python3-venv
       - name: Check out gvmd
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Generate documentation (XML)

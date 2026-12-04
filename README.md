@@ -76,6 +76,8 @@ The `gvm-libs` module consists of the following libraries:
 
 - `ad_connector`: Active directory connector interface.
 
+- `scan_cluster`: Scan cluster node manager.
+
 For more information on using the functionality provided by the `gvm-libs`
 module please refer to the source code documentation.
 

@@ -40,6 +40,8 @@ typedef struct
   ///< Whether a JSON web token is requested.
   /*@null@ */ gchar *jwt;
   ///< Current JSON web token of user.
+  /*@null@ */ gchar *refresh_token;
+  ///< Current refresh token of user.
 } credentials_t;
 
 void
