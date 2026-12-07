@@ -34,6 +34,9 @@ static struct
   gchar *key;
   gchar *socket_path;
   gboolean has_stream;
+  gboolean stream_is_empty;
+  long connect_timeout_ms;
+  long request_timeout_ms;
 } last_request;
 
 static glong mock_status;
@@ -83,11 +86,15 @@ AfterEach (node_manager)
 
 /* Replace the transport while retaining real parsing and response cleanup. */
 gvm_http_response_t *
-gvm_http_request_unix (const gchar *url, gvm_http_method_t method,
-                       const gchar *payload, gvm_http_headers_t *headers,
-                       const gchar *ca_cert, const gchar *cert,
-                       const gchar *key, const gchar *socket_path,
-                       gvm_http_response_stream_t stream)
+gvm_http_request_unix_with_timeouts (const gchar *url,
+                                     gvm_http_method_t method,
+                                     const gchar *payload,
+                                     gvm_http_headers_t *headers,
+                                     const gchar *ca_cert, const gchar *cert,
+                                     const gchar *key, const gchar *socket_path,
+                                     gvm_http_response_stream_t stream,
+                                     long connect_timeout_ms,
+                                     long request_timeout_ms)
 {
   guint calls = last_request.calls;
   clear_last_request ();
@@ -105,6 +112,10 @@ gvm_http_request_unix (const gchar *url, gvm_http_method_t method,
   last_request.key = g_strdup (key);
   last_request.socket_path = g_strdup (socket_path);
   last_request.has_stream = stream != NULL;
+  last_request.stream_is_empty =
+    stream && stream->length == 0 && stream->data && stream->data[0] == '\0';
+  last_request.connect_timeout_ms = connect_timeout_ms;
+  last_request.request_timeout_ms = request_timeout_ms;
 
   if (mock_returns_null)
     return NULL;
@@ -198,6 +209,8 @@ Ensure (node_manager, get_instance_success)
   assert_that (last_request.ca_cert, is_equal_to_string ("test-ca"));
   assert_that (last_request.cert, is_equal_to_string ("test-client-cert"));
   assert_that (last_request.key, is_equal_to_string ("test-client-key"));
+  assert_that (last_request.connect_timeout_ms, is_equal_to (0));
+  assert_that (last_request.request_timeout_ms, is_equal_to (0));
   assert_that (last_request.socket_path, is_null);
   assert_that (last_request.has_stream, is_equal_to (TRUE));
   assert_instance_response (response, 200);
@@ -325,6 +338,8 @@ Ensure (node_manager, allocation_defaults_and_null_cleanup)
   assert_that (conn->ca_cert, is_null);
   assert_that (conn->cert, is_null);
   assert_that (conn->key, is_null);
+  assert_that (conn->connect_timeout_ms, is_equal_to (0));
+  assert_that (conn->request_timeout_ms, is_equal_to (0));
   assert_that (conn->stream_resp, is_not_null);
   gvm_scan_node_manager_connector_free (conn);
   gvm_scan_node_manager_connector_free (NULL);
@@ -353,7 +368,7 @@ Ensure (node_manager, allocation_defaults_and_null_cleanup)
   gvm_scan_cluster_instance_list_free (NULL);
 }
 
-Ensure (node_manager, builder_copies_and_replaces_all_options)
+Ensure (node_manager, builder_copies_and_replaces_string_options)
 {
   gvm_scan_node_manager_connector_t conn =
     gvm_scan_node_manager_connector_new ();
@@ -391,8 +406,48 @@ Ensure (node_manager, builder_copies_and_replaces_all_options)
                  conn, (gvm_scan_node_manager_conn_opt_t) -1, "value"),
                is_equal_to (GVM_SCAN_NODE_MANAGER_INVALID_OPT));
   assert_that (gvm_scan_node_manager_connector_builder (
-                 conn, GVM_SCAN_NODE_MANAGER_BASE_URL + 1, "value"),
+                 conn, GVM_SCAN_NODE_MANAGER_REQUEST_TIMEOUT_MS + 1, "value"),
                is_equal_to (GVM_SCAN_NODE_MANAGER_INVALID_OPT));
+  assert_that (last_request.calls, is_equal_to (0));
+  gvm_scan_node_manager_connector_free (conn);
+}
+
+Ensure (node_manager, builder_copies_and_replaces_timeout_options)
+{
+  gvm_scan_node_manager_connector_t conn =
+    gvm_scan_node_manager_connector_new ();
+  long *fields[] = {&conn->connect_timeout_ms, &conn->request_timeout_ms};
+  const gvm_scan_node_manager_conn_opt_t options[] = {
+    GVM_SCAN_NODE_MANAGER_CONNECT_TIMEOUT_MS,
+    GVM_SCAN_NODE_MANAGER_REQUEST_TIMEOUT_MS};
+  const long values[] = {1234, 5678, 0, -1, LONG_MIN, LONG_MAX};
+
+  for (guint i = 0; i < G_N_ELEMENTS (options); i++)
+    {
+      long other_timeout = *fields[1 - i];
+      for (guint j = 0; j < G_N_ELEMENTS (values); j++)
+        {
+          long value = values[j];
+          assert_that (gvm_scan_node_manager_connector_builder (
+                         conn, options[i], &value),
+                       is_equal_to (GVM_SCAN_NODE_MANAGER_OK));
+          value = 42;
+          assert_that (*fields[i], is_equal_to (values[j]));
+          assert_that (*fields[1 - i], is_equal_to (other_timeout));
+
+          assert_that (gvm_scan_node_manager_connector_builder (
+                         conn, options[i], NULL),
+                       is_equal_to (GVM_SCAN_NODE_MANAGER_INVALID_VALUE));
+          assert_that (*fields[i], is_equal_to (values[j]));
+          assert_that (*fields[1 - i], is_equal_to (other_timeout));
+        }
+
+      long value = 1000;
+      assert_that (gvm_scan_node_manager_connector_builder (
+                     NULL, options[i], &value),
+                   is_equal_to (GVM_SCAN_NODE_MANAGER_NOT_INITIALIZED));
+    }
+
   assert_that (last_request.calls, is_equal_to (0));
   gvm_scan_node_manager_connector_free (conn);
 }
@@ -839,6 +894,16 @@ Ensure (node_manager, repeated_requests_keep_responses_independent)
 Ensure (node_manager, transport_options_forwarded_for_all_requests)
 {
   gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
+  long connect_timeout_ms = 1234;
+  long request_timeout_ms = 5678;
+  assert_that (gvm_scan_node_manager_connector_builder (
+                 conn, GVM_SCAN_NODE_MANAGER_CONNECT_TIMEOUT_MS,
+                 &connect_timeout_ms),
+               is_equal_to (GVM_SCAN_NODE_MANAGER_OK));
+  assert_that (gvm_scan_node_manager_connector_builder (
+                 conn, GVM_SCAN_NODE_MANAGER_REQUEST_TIMEOUT_MS,
+                 &request_timeout_ms),
+               is_equal_to (GVM_SCAN_NODE_MANAGER_OK));
   gvm_scan_node_manager_connector_builder (conn, GVM_SCAN_NODE_MANAGER_CA_CERT,
                                            "CA content");
   gvm_scan_node_manager_connector_builder (conn, GVM_SCAN_NODE_MANAGER_CERT,
@@ -854,6 +919,10 @@ Ensure (node_manager, transport_options_forwarded_for_all_requests)
       assert_that (last_request.cert,
                    is_equal_to_string ("certificate content"));
       assert_that (last_request.key, is_equal_to_string ("key content"));
+      assert_that (last_request.connect_timeout_ms,
+                   is_equal_to (connect_timeout_ms));
+      assert_that (last_request.request_timeout_ms,
+                   is_equal_to (request_timeout_ms));
       assert_that (last_request.socket_path, is_null);
       assert_that (last_request.has_stream, is_equal_to (TRUE));
       assert_instance_response (response, 200);
@@ -1523,6 +1592,159 @@ Ensure (node_manager, cancel_all_instances_http_and_transport_errors)
 }
 
 /* Test suite. */
+typedef enum
+{
+  TIMEOUT_GET,
+  TIMEOUT_CREATE,
+  TIMEOUT_CANCEL,
+  TIMEOUT_LIST,
+  TIMEOUT_NEXT_PAGE,
+  TIMEOUT_CANCEL_ALL,
+  TIMEOUT_OPERATION_COUNT
+} timeout_test_operation_t;
+
+static gvm_scan_node_manager_response_t *
+request_for_timeout_operation (gvm_scan_node_manager_connector_t conn,
+                               timeout_test_operation_t operation)
+{
+  switch (operation)
+    {
+    case TIMEOUT_GET:
+      return request_for_method (conn, GET);
+    case TIMEOUT_CREATE:
+      return request_for_method (conn, POST);
+    case TIMEOUT_CANCEL:
+      return request_for_method (conn, DELETE);
+    case TIMEOUT_LIST:
+      return gvm_scan_node_manager_get_instances (conn, 0, 0, 0);
+    case TIMEOUT_NEXT_PAGE:
+      return gvm_scan_node_manager_get_instances_next (
+        conn, "/v1/instances?cursor=next");
+    case TIMEOUT_CANCEL_ALL:
+      return gvm_scan_node_manager_cancel_all_instances (conn);
+    case TIMEOUT_OPERATION_COUNT:
+      break;
+    }
+  fail_test ("Unsupported timeout test operation");
+  return NULL;
+}
+
+static void
+set_timeout_success_response (timeout_test_operation_t operation)
+{
+  mock_status = operation == TIMEOUT_CANCEL_ALL ? 202 : 200;
+  mock_retry_after = 0;
+  if (operation == TIMEOUT_LIST || operation == TIMEOUT_NEXT_PAGE)
+    set_mock_body ("{\"data\":[],\"_links\":{\"self\":{\"href\":\"/v1/instances\"}}}");
+  else if (operation == TIMEOUT_CANCEL_ALL)
+    set_mock_body ("{\"scheduled_count\":1}");
+  else
+    set_mock_body (instance_json);
+}
+
+Ensure (node_manager, timeout_values_forwarded_for_every_operation)
+{
+  const struct
+  {
+    long connect_ms;
+    long request_ms;
+  } cases[] = {{0, 0}, {1234, 5678}, {0, 2000}, {1000, 0},
+               {-1, 2000}, {1000, -1}, {-1, -1},
+               {LONG_MIN, LONG_MAX}, {LONG_MAX, LONG_MIN}, {5000, 1000}, {0, 0}};
+  gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
+
+  for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
+    {
+      /* The first iteration exercises the unconfigured defaults. */
+      if (i > 0)
+        {
+          long connect_ms = cases[i].connect_ms;
+          long request_ms = cases[i].request_ms;
+          assert_that (gvm_scan_node_manager_connector_builder (
+                         conn, GVM_SCAN_NODE_MANAGER_CONNECT_TIMEOUT_MS,
+                         &connect_ms),
+                       is_equal_to (GVM_SCAN_NODE_MANAGER_OK));
+          assert_that (gvm_scan_node_manager_connector_builder (
+                         conn, GVM_SCAN_NODE_MANAGER_REQUEST_TIMEOUT_MS,
+                         &request_ms),
+                       is_equal_to (GVM_SCAN_NODE_MANAGER_OK));
+        }
+      for (timeout_test_operation_t op = TIMEOUT_GET;
+           op < TIMEOUT_OPERATION_COUNT; op++)
+        {
+          set_timeout_success_response (op);
+          g_free (conn->stream_resp->data);
+          conn->stream_resp->data = g_strdup ("previous response");
+          conn->stream_resp->length = strlen (conn->stream_resp->data);
+          guint previous_calls = last_request.calls;
+          gvm_scan_node_manager_response_t *response =
+            request_for_timeout_operation (conn, op);
+
+          assert_that (response, is_not_null);
+          assert_that (response->error, is_equal_to (GVM_SCAN_NODE_MANAGER_OK));
+          assert_that (last_request.calls, is_equal_to (previous_calls + 1));
+          assert_that (last_request.connect_timeout_ms,
+                       is_equal_to (cases[i].connect_ms));
+          assert_that (last_request.request_timeout_ms,
+                       is_equal_to (cases[i].request_ms));
+          assert_that (last_request.socket_path, is_null);
+          assert_that (last_request.has_stream, is_true);
+          assert_that (last_request.stream_is_empty, is_true);
+          gvm_scan_node_manager_response_free (response);
+        }
+    }
+  gvm_scan_node_manager_connector_free (conn);
+}
+
+Ensure (node_manager, transport_failures_preserve_timeouts_for_later_requests)
+{
+  gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
+  const long connect_ms = 1234;
+  const long request_ms = 5678;
+  assert_that (gvm_scan_node_manager_connector_builder (
+                 conn, GVM_SCAN_NODE_MANAGER_CONNECT_TIMEOUT_MS, &connect_ms),
+               is_equal_to (GVM_SCAN_NODE_MANAGER_OK));
+  assert_that (gvm_scan_node_manager_connector_builder (
+                 conn, GVM_SCAN_NODE_MANAGER_REQUEST_TIMEOUT_MS, &request_ms),
+               is_equal_to (GVM_SCAN_NODE_MANAGER_OK));
+  gchar *timeout_body = g_strdup_printf (
+    "{\"error\":\"CURL request failed\",\"curl_code\":%d}",
+    CURLE_OPERATION_TIMEDOUT);
+  const gchar *bodies[] = {timeout_body, "{\"partial", NULL};
+
+  for (timeout_test_operation_t op = TIMEOUT_GET;
+       op < TIMEOUT_OPERATION_COUNT; op++)
+    for (guint i = 0; i < G_N_ELEMENTS (bodies); i++)
+      {
+        mock_status = -1;
+        mock_retry_after = 120;
+        set_mock_body (bodies[i]);
+        guint previous_calls = last_request.calls;
+        gvm_scan_node_manager_response_t *response =
+          request_for_timeout_operation (conn, op);
+        assert_error_response (response,
+                               GVM_SCAN_NODE_MANAGER_CONNECTION_FAILED, -1);
+        assert_that (last_request.calls, is_equal_to (previous_calls + 1));
+        assert_that (last_request.connect_timeout_ms, is_equal_to (connect_ms));
+        assert_that (last_request.request_timeout_ms, is_equal_to (request_ms));
+        assert_that (conn->connect_timeout_ms, is_equal_to (connect_ms));
+        assert_that (conn->request_timeout_ms, is_equal_to (request_ms));
+        gvm_scan_node_manager_response_free (response);
+
+        set_timeout_success_response (op);
+        response = request_for_timeout_operation (conn, op);
+        assert_that (response->error, is_equal_to (GVM_SCAN_NODE_MANAGER_OK));
+        assert_that (last_request.calls, is_equal_to (previous_calls + 2));
+        assert_that (last_request.connect_timeout_ms, is_equal_to (connect_ms));
+        assert_that (last_request.request_timeout_ms, is_equal_to (request_ms));
+        gvm_scan_node_manager_response_free (response);
+      }
+
+  set_mock_body (NULL);
+  g_free (timeout_body);
+  gvm_scan_node_manager_connector_free (conn);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -1540,7 +1762,9 @@ main (int argc, char **argv)
   add_test_with_context (suite, node_manager,
                          allocation_defaults_and_null_cleanup);
   add_test_with_context (suite, node_manager,
-                         builder_copies_and_replaces_all_options);
+                         builder_copies_and_replaces_string_options);
+  add_test_with_context (suite, node_manager,
+                         builder_copies_and_replaces_timeout_options);
   add_test_with_context (suite, node_manager,
                          builder_validates_and_normalizes_base_url);
   add_test_with_context (suite, node_manager, instance_type_conversions);
@@ -1567,6 +1791,10 @@ main (int argc, char **argv)
 
   add_test_with_context (suite, node_manager,
                          transport_options_forwarded_for_all_requests);
+  add_test_with_context (suite, node_manager,
+                         timeout_values_forwarded_for_every_operation);
+  add_test_with_context (
+    suite, node_manager, transport_failures_preserve_timeouts_for_later_requests);
   add_test_with_context (suite, node_manager,
                          normalized_base_url_and_valid_instance_id);
 

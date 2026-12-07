@@ -36,13 +36,35 @@ typedef enum
 } gvm_scan_node_manager_error_t;
 
 /**
- * @brief options for the scan cluster node manager connector builder.
+ * @brief Options for the scan cluster node manager connector builder.
  */
 typedef enum {
   GVM_SCAN_NODE_MANAGER_CA_CERT,
+  /**< CA certificate content, value type: const char *.
+   * Must be non-NULL.
+   * Copied; an empty string uses the default CA trust store. */
   GVM_SCAN_NODE_MANAGER_CERT,
+  /**< Client certificate content, value type: const char *.
+   * Must be non-NULL.
+   * Copied; provide a matching private key for mutual TLS. */
   GVM_SCAN_NODE_MANAGER_KEY,
+  /**< Client private key content, value type: const char *.
+   * Must be non-NULL.
+   * Copied; provide a matching client certificate for mutual TLS. */
   GVM_SCAN_NODE_MANAGER_BASE_URL,
+  /**< Base server URL, value type: const char *.
+   * Must be a non-NULL absolute HTTP(S) URL with a host, without credentials,
+   * query, fragment, internal whitespace or control characters.
+   * Explicit ports must be 1 to 65535.
+   * Copied; surrounding whitespace and trailing slashes are removed. */
+  GVM_SCAN_NODE_MANAGER_CONNECT_TIMEOUT_MS,
+  /**< Connection timeout in milliseconds, value type: const long *.
+   * Must be non-NULL; the pointed-to value is copied. Defaults to zero;
+   * values <= 0 retain libcurl's default connection timeout. */
+  GVM_SCAN_NODE_MANAGER_REQUEST_TIMEOUT_MS,
+  /**< Total request timeout in milliseconds, value type: const long *.
+   * Must be non-NULL; the pointed-to value is copied. Defaults to zero;
+   * values <= 0 impose no total timeout. Includes connection setup. */
 } gvm_scan_node_manager_conn_opt_t;
 
 /**
