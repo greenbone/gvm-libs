@@ -35,6 +35,7 @@ Ensure (credentials, free_credentials_frees_all_fields)
   credentials.jwt_requested = 1;
   credentials.jwt = g_strdup ("test.token.value");
   credentials.refresh_token = g_strdup ("test.refresh.token");
+  credentials.refresh_token_expiration_time = 1800000000;
 
   free_credentials (&credentials);
 
@@ -46,6 +47,7 @@ Ensure (credentials, free_credentials_frees_all_fields)
   assert_that (credentials.severity_class, is_null);
   assert_that (credentials.jwt, is_null);
   assert_that (credentials.refresh_token, is_null);
+  assert_that (credentials.refresh_token_expiration_time, is_equal_to (0));
 }
 
 /* append_to_credentials_username */
