@@ -24,6 +24,17 @@ static curl_off_t mock_retry_after;
 static CURLcode mock_retry_after_result;
 static guint mock_retry_after_calls;
 static guint mock_perform_calls;
+static long last_connect_timeout_ms;
+static long last_request_timeout_ms;
+static guint connect_timeout_calls;
+static guint request_timeout_calls;
+static curl_write_callback mock_write_callback;
+static void *mock_write_data;
+static curl_write_callback mock_header_callback;
+static void *mock_header_data;
+static const gchar *mock_body;
+static size_t mock_body_length;
+static const gchar *mock_header;
 
 /* Mocks */
 
@@ -38,6 +49,26 @@ __wrap_curl_easy_setopt (CURL *handle, CURLoption option, ...)
   va_start (args, option);
   switch (option)
     {
+    case CURLOPT_WRITEFUNCTION:
+      mock_write_callback = va_arg (args, curl_write_callback);
+      break;
+    case CURLOPT_WRITEDATA:
+      mock_write_data = va_arg (args, void *);
+      break;
+    case CURLOPT_HEADERFUNCTION:
+      mock_header_callback = va_arg (args, curl_write_callback);
+      break;
+    case CURLOPT_HEADERDATA:
+      mock_header_data = va_arg (args, void *);
+      break;
+    case CURLOPT_CONNECTTIMEOUT_MS:
+      last_connect_timeout_ms = va_arg (args, long);
+      connect_timeout_calls++;
+      break;
+    case CURLOPT_TIMEOUT_MS:
+      last_request_timeout_ms = va_arg (args, long);
+      request_timeout_calls++;
+      break;
     case CURLOPT_HTTPGET:
       if (va_arg (args, long) == 1L)
         get_request_called = TRUE;
@@ -83,6 +114,21 @@ __wrap_curl_easy_perform (CURL *handle)
 {
   assert_that (handle, is_not_null);
   mock_perform_calls++;
+  if (mock_header)
+    {
+      assert_that (mock_header_callback, is_not_null);
+      assert_that (mock_header_callback ((char *) mock_header, 1,
+                                         strlen (mock_header),
+                                         mock_header_data),
+                   is_equal_to (strlen (mock_header)));
+    }
+  if (mock_body)
+    {
+      assert_that (mock_write_callback, is_not_null);
+      assert_that (mock_write_callback ((char *) mock_body, 1, mock_body_length,
+                                        mock_write_data),
+                   is_equal_to (mock_body_length));
+    }
   return mock_perform_result;
 }
 
@@ -191,6 +237,17 @@ BeforeEach (gvm_http)
   mock_retry_after_result = CURLE_OK;
   mock_retry_after_calls = 0;
   mock_perform_calls = 0;
+  last_connect_timeout_ms = 0;
+  last_request_timeout_ms = 0;
+  connect_timeout_calls = 0;
+  request_timeout_calls = 0;
+  mock_write_callback = NULL;
+  mock_write_data = NULL;
+  mock_header_callback = NULL;
+  mock_header_data = NULL;
+  mock_body = NULL;
+  mock_body_length = 0;
+  mock_header = NULL;
 }
 
 AfterEach (gvm_http)
@@ -743,6 +800,137 @@ Ensure (gvm_http, failed_request_has_no_retry_delay)
   gvm_http_response_free (response);
 }
 
+Ensure (gvm_http, request_applies_positive_timeouts)
+{
+  const gchar *socket_paths[] = {"/test/mock.sock", NULL, ""};
+  const struct
+  {
+    long connect_ms;
+    long request_ms;
+  } cases[] = {{1234, 5678}, {5678, 1234}, {1, G_MAXLONG}, {G_MAXLONG, 1},
+               {1000, 0},    {0, 2000},    {0, 0},         {-1, 2000},
+               {1000, -1},   {-1, -1},     {G_MINLONG, 0}, {0, G_MINLONG}};
+
+  for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
+    for (guint socket = 0; socket < G_N_ELEMENTS (socket_paths); socket++)
+      {
+        last_connect_timeout_ms = 0;
+        last_request_timeout_ms = 0;
+        connect_timeout_calls = 0;
+        request_timeout_calls = 0;
+        guint previous_calls = mock_perform_calls;
+        gvm_http_response_t *response = gvm_http_request_unix_with_timeouts (
+          "http://example.test", GET, NULL, NULL, NULL, NULL, NULL,
+          socket_paths[socket], NULL, cases[i].connect_ms, cases[i].request_ms);
+
+        assert_that (response, is_not_null);
+        assert_that (response->http_status, is_equal_to (200));
+        assert_that (mock_perform_calls, is_equal_to (previous_calls + 1));
+        assert_that (connect_timeout_calls,
+                     is_equal_to (cases[i].connect_ms > 0 ? 1 : 0));
+        assert_that (request_timeout_calls,
+                     is_equal_to (cases[i].request_ms > 0 ? 1 : 0));
+        assert_that (last_connect_timeout_ms,
+                     is_equal_to (MAX (cases[i].connect_ms, 0)));
+        assert_that (last_request_timeout_ms,
+                     is_equal_to (MAX (cases[i].request_ms, 0)));
+        gvm_http_response_free (response);
+      }
+}
+
+Ensure (gvm_http, timed_out_requests_preserve_response_contract)
+{
+  const gchar *socket_paths[] = {"/test/mock.sock", NULL, ""};
+  const gchar partial_body[] = {'p', 'a', 'r', 't', '\0', 'x'};
+  mock_perform_result = CURLE_OPERATION_TIMEDOUT;
+  mock_retry_after = 120;
+  mock_header = "Content-Disposition: attachment; filename=\"partial.bin\"\r\n";
+
+  for (guint socket = 0; socket < G_N_ELEMENTS (socket_paths); socket++)
+    for (int supplied_stream = 0; supplied_stream <= 1; supplied_stream++)
+      for (int partial = 0; partial <= 1; partial++)
+        {
+          mock_body = partial ? partial_body : NULL;
+          mock_body_length = partial ? sizeof (partial_body) : 0;
+          gvm_http_response_stream_t stream = NULL;
+          gvm_http_multi_t *original_multi = NULL;
+          if (supplied_stream)
+            {
+              stream = gvm_http_response_stream_new ();
+              g_clear_pointer (&stream->data, g_free);
+              original_multi = stream->multi_handler;
+            }
+
+          guint previous_calls = mock_perform_calls;
+          gvm_http_response_t *response = gvm_http_request_unix_with_timeouts (
+            "http://example.test", GET, NULL, NULL, NULL, NULL, NULL,
+            socket_paths[socket], stream, 1000, 2000);
+
+          assert_that (response, is_not_null);
+          assert_that (response->http_status, is_equal_to (-1));
+          assert_that (response->retry_after, is_equal_to (0));
+          assert_that (mock_retry_after_calls, is_equal_to (0));
+          assert_that (mock_perform_calls, is_equal_to (previous_calls + 1));
+          assert_that (response->http, is_not_null);
+          assert_that (
+            response->content_disposition,
+            is_equal_to_string ("attachment; filename=\"partial.bin\""));
+          assert_that (response->data, is_not_null);
+          if (partial)
+            {
+              assert_that (response->size, is_equal_to (sizeof (partial_body)));
+              assert_that (
+                memcmp (response->data, partial_body, sizeof (partial_body)),
+                is_equal_to (0));
+              assert_that (response->data[response->size], is_equal_to ('\0'));
+              if (stream)
+                assert_that (response->data != stream->data, is_true);
+            }
+          else
+            {
+              gchar *code =
+                g_strdup_printf ("\"curl_code\":%d", CURLE_OPERATION_TIMEDOUT);
+              assert_that (strstr (response->data, code), is_not_null);
+              assert_that (strstr (response->data, "CURL request failed"),
+                           is_not_null);
+              assert_that (response->size,
+                           is_equal_to (strlen (response->data)));
+              g_free (code);
+            }
+          gvm_http_response_free (response);
+
+          if (stream)
+            {
+              assert_that (stream->multi_handler, is_equal_to (original_multi));
+              assert_that (stream->length, is_equal_to (mock_body_length));
+              if (partial)
+                assert_that (
+                  memcmp (stream->data, partial_body, sizeof (partial_body)),
+                  is_equal_to (0));
+              else
+                assert_that (stream->data, is_null);
+              gvm_http_response_stream_free (stream);
+            }
+        }
+}
+
+Ensure (gvm_http, original_requests_leave_timeout_options_unset)
+{
+  gvm_http_response_t *response = gvm_http_request (
+    "http://example.test", GET, NULL, NULL, NULL, NULL, NULL, NULL);
+  assert_that (response->http_status, is_equal_to (200));
+  gvm_http_response_free (response);
+
+  response = gvm_http_request_unix ("http://example.test", GET, NULL, NULL,
+                                    NULL, NULL, NULL, "/test/mock.sock", NULL);
+  assert_that (response->http_status, is_equal_to (200));
+  gvm_http_response_free (response);
+
+  assert_that (mock_perform_calls, is_equal_to (2));
+  assert_that (connect_timeout_calls, is_equal_to (0));
+  assert_that (request_timeout_calls, is_equal_to (0));
+}
+
 Ensure (gvm_http, initialization_failure_has_no_retry_delay)
 {
   gvm_http_response_t *response =
@@ -844,6 +1032,11 @@ main (int argc, char **argv)
 
   add_test_with_context (suite, gvm_http, request_captures_retry_after_delay);
   add_test_with_context (suite, gvm_http, failed_request_has_no_retry_delay);
+  add_test_with_context (suite, gvm_http, request_applies_positive_timeouts);
+  add_test_with_context (suite, gvm_http,
+                         timed_out_requests_preserve_response_contract);
+  add_test_with_context (suite, gvm_http,
+                         original_requests_leave_timeout_options_unset);
   add_test_with_context (suite, gvm_http,
                          initialization_failure_has_no_retry_delay);
 

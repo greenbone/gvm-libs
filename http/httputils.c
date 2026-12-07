@@ -323,6 +323,8 @@ store_response_header (char *buffer, size_t size, size_t nitems, void *userdata)
  * @param unix_socket_path  Optional Unix domain socket path.
  * @param response          Optional response stream buffer; if NULL, one will
  *                          be created internally.
+ * @param connect_timeout_ms Connection timeout in milliseconds.
+ * @param request_timeout_ms Total request timeout in milliseconds.
  *
  * @return A newly allocated gvm_http_response_t on success or failure.
  */
@@ -332,7 +334,8 @@ gvm_http_request_internal (const gchar *url, gvm_http_method_t method,
                            const gchar *ca_cert, const gchar *client_cert,
                            const gchar *client_key,
                            const gchar *unix_socket_path,
-                           gvm_http_response_stream_t response)
+                           gvm_http_response_stream_t response,
+                           long connect_timeout_ms, long request_timeout_ms)
 {
   gvm_http_response_t *http_response = g_malloc0 (sizeof (gvm_http_response_t));
   gboolean internal_stream_allocated = FALSE;
@@ -366,6 +369,12 @@ gvm_http_request_internal (const gchar *url, gvm_http_method_t method,
     }
 
   http_response->http = http;
+
+  if (connect_timeout_ms > 0)
+    curl_easy_setopt (http->handler, CURLOPT_CONNECTTIMEOUT_MS,
+                      connect_timeout_ms);
+  if (request_timeout_ms > 0)
+    curl_easy_setopt (http->handler, CURLOPT_TIMEOUT_MS, request_timeout_ms);
 
   /* Capture selected response headers. */
   curl_easy_setopt (http->handler, CURLOPT_HEADERFUNCTION,
@@ -597,7 +606,8 @@ gvm_http_request (const gchar *url, gvm_http_method_t method,
                   const gchar *client_key, gvm_http_response_stream_t response)
 {
   return gvm_http_request_internal (url, method, payload, headers, ca_cert,
-                                    client_cert, client_key, NULL, response);
+                                    client_cert, client_key, NULL, response, 0,
+                                    0);
 }
 
 /**
@@ -631,6 +641,9 @@ gvm_http_request (const gchar *url, gvm_http_method_t method,
  *
  * @return A pointer to a `gvm_http_response_t` containing the response data and
  *         status. Must be freed with `gvm_http_response_free()`.
+ *
+ * @see gvm_http_request_unix_with_timeouts() for configurable connection and
+ *      total request timeouts.
  */
 gvm_http_response_t *
 gvm_http_request_unix (const gchar *url, gvm_http_method_t method,
@@ -641,7 +654,48 @@ gvm_http_request_unix (const gchar *url, gvm_http_method_t method,
 {
   return gvm_http_request_internal (url, method, payload, headers, ca_cert,
                                     client_cert, client_key, unix_socket_path,
-                                    response);
+                                    response, 0, 0);
+}
+
+/**
+ * @brief Sends a synchronous HTTP(S) request through a Unix domain socket
+ *        with configurable timeouts.
+ *
+ * Like gvm_http_request_unix(), with connection and total request timeouts.
+ * A NULL or empty socket path uses a normal network connection. The total
+ * timeout includes connection setup.
+ * A supplied response stream remains caller-owned; otherwise, an internal
+ * stream is allocated and cleaned up.
+ *
+ * @param url                 The URL to send the request to.
+ * @param method              HTTP method to use.
+ * @param payload             Optional request payload.
+ * @param headers             Optional custom headers.
+ * @param ca_cert             Optional CA certificate for server verification.
+ * @param client_cert         Optional client certificate for mutual TLS.
+ * @param client_key          Optional client private key for mutual TLS.
+ * @param unix_socket_path    Optional Unix domain socket path.
+ * @param response            Optional caller-owned response stream. If NULL,
+ *                            an internal stream is allocated and cleaned up.
+ * @param connect_timeout_ms  Connection timeout in milliseconds; values <= 0
+ *                            retain the default.
+ * @param request_timeout_ms  Total request timeout in milliseconds; values <= 0
+ *                            mean no total timeout.
+ *
+ * @return An allocated response with http_status == -1 on failure. A timeout
+ *         may return a partial body. Free with gvm_http_response_free().
+ */
+gvm_http_response_t *
+gvm_http_request_unix_with_timeouts (
+  const gchar *url, gvm_http_method_t method, const gchar *payload,
+  gvm_http_headers_t *headers, const gchar *ca_cert, const gchar *client_cert,
+  const gchar *client_key, const gchar *unix_socket_path,
+  gvm_http_response_stream_t response, long connect_timeout_ms,
+  long request_timeout_ms)
+{
+  return gvm_http_request_internal (
+    url, method, payload, headers, ca_cert, client_cert, client_key,
+    unix_socket_path, response, connect_timeout_ms, request_timeout_ms);
 }
 
 /**
