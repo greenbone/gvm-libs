@@ -22,6 +22,9 @@ struct gvm_scan_node_manager_connector
 
   gchar *base_url;    /**< Base server URL. */
 
+  long connect_timeout_ms; /**< Connection timeout in milliseconds. */
+  long request_timeout_ms; /**< Total request timeout in milliseconds. */
+
   gvm_http_response_stream_t stream_resp; /** Stream for response. */
 };
 
@@ -55,6 +58,9 @@ gvm_scan_node_manager_connector_new (void)
  *
  * Receive option name and value to build the node manager connector.
  *
+ * See gvm_scan_node_manager_conn_opt_t for value types and validation rules.
+ * Values are copied; the caller retains ownership of the supplied value.
+ *
  * @param conn   the Scan Cluster Node Manager connector information.
  * @param opt    option to set.
  * @param val    value to set.
@@ -70,7 +76,7 @@ gvm_scan_node_manager_connector_builder (gvm_scan_node_manager_connector_t conn,
     return GVM_SCAN_NODE_MANAGER_NOT_INITIALIZED;
 
   if (opt < GVM_SCAN_NODE_MANAGER_CA_CERT 
-      || opt > GVM_SCAN_NODE_MANAGER_BASE_URL )
+      || opt > GVM_SCAN_NODE_MANAGER_REQUEST_TIMEOUT_MS )
     return GVM_SCAN_NODE_MANAGER_INVALID_OPT;
 
   if (val == NULL)
@@ -78,6 +84,12 @@ gvm_scan_node_manager_connector_builder (gvm_scan_node_manager_connector_t conn,
 
   switch (opt)
     {
+    case GVM_SCAN_NODE_MANAGER_CONNECT_TIMEOUT_MS:
+      conn->connect_timeout_ms = *(const long *) val;
+      break;
+    case GVM_SCAN_NODE_MANAGER_REQUEST_TIMEOUT_MS:
+      conn->request_timeout_ms = *(const long *) val;
+      break;
     case GVM_SCAN_NODE_MANAGER_CA_CERT:
       g_free (conn->ca_cert);
       conn->ca_cert = g_strdup ((char *) val);
@@ -355,9 +367,9 @@ gvm_scan_node_manager_send_http_request (gvm_scan_node_manager_connector_t conn,
     conn->stream_resp = g_malloc0 (sizeof (struct gvm_http_response_stream));
   
   gvm_http_response_stream_reset (conn->stream_resp);
-  http_response = gvm_http_request_unix (url, http_method, payload, headers,
-                                         conn->ca_cert, conn->cert, conn->key,
-                                         NULL, conn->stream_resp);
+  http_response = gvm_http_request_unix_with_timeouts (
+    url, http_method, payload, headers, conn->ca_cert, conn->cert, conn->key,
+    NULL, conn->stream_resp, conn->connect_timeout_ms, conn->request_timeout_ms);
 
   return http_response;
 }

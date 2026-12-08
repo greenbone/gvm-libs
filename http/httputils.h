@@ -158,6 +158,14 @@ gvm_http_request_unix (const gchar *url, gvm_http_method_t method,
                        const gchar *client_key, const gchar *unix_socket_path,
                        gvm_http_response_stream_t response);
 
+gvm_http_response_t *
+gvm_http_request_unix_with_timeouts (
+  const gchar *url, gvm_http_method_t method, const gchar *payload,
+  gvm_http_headers_t *headers, const gchar *ca_cert, const gchar *client_cert,
+  const gchar *client_key, const gchar *unix_socket_path,
+  gvm_http_response_stream_t response, long connect_timeout_ms,
+  long request_timeout_ms);
+
 gvm_http_headers_t *
 gvm_http_headers_new (void);
 
