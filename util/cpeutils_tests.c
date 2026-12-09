@@ -459,6 +459,16 @@ Ensure (cpeutils, decode_uri_component_ends_with_percent)
   g_free (component);
 }
 
+Ensure (cpeutils, wildcard_only_source_matches_any_target)
+{
+  assert_that (compare_strings ("*", "a"), is_equal_to (SUPERSET));
+}
+
+Ensure (cpeutils, question_only_source_matches_any_target)
+{
+  assert_that (compare_strings ("?", "a"), is_equal_to (SUPERSET));
+}
+
 /* Test suite. */
 int
 main (int argc, char **argv)
@@ -500,6 +510,10 @@ main (int argc, char **argv)
     suite, cpeutils, leading_wildcards_preserve_question_suffix_length_limit);
   add_test_with_context (suite, cpeutils,
                          suffix_wildcards_preserve_existing_length_limits);
+  add_test_with_context (suite, cpeutils,
+                         wildcard_only_source_matches_any_target);
+  add_test_with_context (suite, cpeutils,
+                         question_only_source_matches_any_target);
 
   if (argc > 1)
     ret = run_single_test (suite, argv[1], create_text_reporter ());
