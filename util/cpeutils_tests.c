@@ -469,6 +469,38 @@ Ensure (cpeutils, question_only_source_matches_any_target)
   assert_that (compare_strings ("?", "a"), is_equal_to (SUPERSET));
 }
 
+Ensure (cpeutils, wildcard_only_source_matches_longer_target)
+{
+  assert_that (compare_strings ("*", "a"), is_equal_to (SUPERSET));
+  assert_that (compare_strings ("*", "abc"), is_equal_to (SUPERSET));
+  assert_that (compare_strings ("*", "abcdef"), is_equal_to (SUPERSET));
+}
+
+Ensure (cpeutils, question_only_source_counts_characters)
+{
+  assert_that (compare_strings ("?", "a"), is_equal_to (SUPERSET));
+  assert_that (compare_strings ("?", "ab"), is_equal_to (DISJOINT));
+  assert_that (compare_strings ("?", "abc"), is_equal_to (DISJOINT));
+  assert_that (compare_strings ("??", "ab"), is_equal_to (SUPERSET));
+  assert_that (compare_strings ("??", "abc"), is_equal_to (DISJOINT));
+  assert_that (compare_strings ("??", "abcd"), is_equal_to (DISJOINT));
+}
+
+Ensure (cpeutils, whole_component_star_matches_any_version)
+{
+  cpe_struct_t source, target;
+
+  cpe_struct_init (&source);
+  cpe_struct_init (&target);
+  uri_cpe_to_cpe_struct ("cpe:/a:paloaltonetworks:prisma_cloud_compute:*:*:*:*",
+                         &source);
+  uri_cpe_to_cpe_struct (
+    "cpe:/a:paloaltonetworks:prisma_cloud_compute:1.2.3:upd:ed:en", &target);
+  assert_that (cpe_struct_match (&source, &target), is_true);
+  cpe_struct_free (&source);
+  cpe_struct_free (&target);
+}
+
 /* Test suite. */
 int
 main (int argc, char **argv)
@@ -514,6 +546,12 @@ main (int argc, char **argv)
                          wildcard_only_source_matches_any_target);
   add_test_with_context (suite, cpeutils,
                          question_only_source_matches_any_target);
+  add_test_with_context (suite, cpeutils,
+                         wildcard_only_source_matches_longer_target);
+  add_test_with_context (suite, cpeutils,
+                         question_only_source_counts_characters);
+  add_test_with_context (suite, cpeutils,
+                         whole_component_star_matches_any_version);
 
   if (argc > 1)
     ret = run_single_test (suite, argv[1], create_text_reporter ());
