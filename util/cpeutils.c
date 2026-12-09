@@ -1486,7 +1486,7 @@ compare_strings (const char *source, const char *target)
     }
   else
     {
-      while (end > 0 && *(source + end - 1) == '?'
+      while (end > start && *(source + end - 1) == '?'
              && is_even_wildcards (source, end - 1))
         {
           end--;
