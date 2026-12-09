@@ -1468,7 +1468,7 @@ compare_strings (const char *source, const char *target)
 
   if (*source == '*')
     {
-      start = 1;
+      start = (*(source + 1) == '\0') ? 0 : 1;
       begins = -1;
     }
   else
