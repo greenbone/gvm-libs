@@ -847,6 +847,7 @@ Ensure (node_manager, get_and_cancel_reject_invalid_instance_ids)
   gvm_scan_node_manager_connector_t conn = connector_with_base_url ();
   for (guint i = 0; i < G_N_ELEMENTS (ids); i++)
     {
+      assert_that (gvm_scan_node_manager_instance_id_valid (ids[i]), is_false);
       gvm_scan_node_manager_response_t *response =
         gvm_scan_node_manager_get_instance (conn, ids[i]);
       assert_error_response (response, GVM_SCAN_NODE_MANAGER_INVALID_VALUE, -1);
@@ -933,6 +934,8 @@ Ensure (node_manager, transport_options_forwarded_for_all_requests)
 
 Ensure (node_manager, normalized_base_url_and_valid_instance_id)
 {
+  assert_that (gvm_scan_node_manager_instance_id_valid (
+                 "12345678-9abc-4def-8123-456789abcdef"), is_true);
   const gchar *bases[] = {"https://node-manager.example.test/",
                           " https://node-manager.example.test/prefix/// "};
   const gchar *expected[] = {

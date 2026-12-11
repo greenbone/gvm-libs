@@ -190,6 +190,9 @@ gvm_scan_node_manager_connector_builder (gvm_scan_node_manager_connector_t,
 void
 gvm_scan_node_manager_connector_free (gvm_scan_node_manager_connector_t);
 
+gboolean
+gvm_scan_node_manager_instance_id_valid (const char *);
+
 gvm_scan_node_manager_response_t *
 gvm_scan_node_manager_get_instance (gvm_scan_node_manager_connector_t,
                                     const char *);
