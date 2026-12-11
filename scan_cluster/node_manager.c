@@ -783,7 +783,7 @@ gvm_scan_node_manager_get_instances_next (
  *
  * @return TRUE if id is a lowercase UUID string, FALSE otherwise.
  */
-static gboolean
+gboolean
 gvm_scan_node_manager_instance_id_valid (const char *id)
 {
   return id
