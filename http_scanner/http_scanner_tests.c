@@ -135,6 +135,146 @@ gvm_http_new (const gchar *url, gvm_http_method_t method, const gchar *payload,
   return &mock_http;
 }
 
+Ensure (http_scanner, base_url_sets_existing_fields)
+{
+  const struct
+  {
+    const char *input, *protocol, *host, *prefix;
+    int port;
+  } cases[] = {
+    {" \thttps://scanner:8443/gateway///\r\n", "https", "scanner", "/gateway",
+     8443},
+    {"http://scanner", "http", "scanner", NULL, 80},
+    {"HTTPS://scanner/", "https", "scanner", NULL, 443},
+    {"http://127.0.0.1:1/nested/path", "http", "127.0.0.1", "/nested/path", 1},
+    {"https://[2001:db8::1]:65535", "https", "[2001:db8::1]", NULL, 65535},
+    {"http://[::1]/", "http", "[::1]", NULL, 80},
+    {"https://[fe80::1%25eth0]/a%2Fb/%20", "https", "[fe80::1%25eth0]",
+     "/a%2Fb/%20", 443},
+  };
+  http_scanner_connector_t conn = http_scanner_connector_new ();
+  for (gsize i = 0; i < G_N_ELEMENTS (cases); i++)
+    {
+      gchar *input = g_strdup (cases[i].input);
+      assert_that (
+        http_scanner_connector_builder (conn, HTTP_SCANNER_BASE_URL, input),
+        is_equal_to (HTTP_SCANNER_OK));
+      memset (input, 'x', strlen (input));
+      g_free (input);
+      assert_that (conn->protocol, is_equal_to_string (cases[i].protocol));
+      assert_that (conn->host, is_equal_to_string (cases[i].host));
+      assert_that (conn->port, is_equal_to (cases[i].port));
+      if (cases[i].prefix)
+        assert_that (conn->path_prefix, is_equal_to_string (cases[i].prefix));
+      else
+        assert_that (conn->path_prefix, is_null);
+    }
+  http_scanner_resp_t response = http_scanner_get_health_alive (conn);
+  assert_that (response->code, is_equal_to (200));
+  assert_that (
+    last_sent_url,
+    is_equal_to_string ("https://[fe80::1%25eth0]:443/a%2Fb/%20/health/alive"));
+  http_scanner_response_cleanup (response);
+  http_scanner_connector_free (conn);
+}
+
+Ensure (http_scanner, base_url_rejection_preserves_endpoint)
+{
+  const char *invalid[] = {
+    NULL,
+    "",
+    "  ",
+    "scanner",
+    "/gateway",
+    "ftp://scanner",
+    "https://",
+    "http:///",
+    "https://user@scanner",
+    "https://user:pass@scanner",
+    "https://scanner?",
+    "https://scanner?q=1",
+    "https://scanner#fragment",
+    "http://scan ner",
+    "http://scanner/a b",
+    "http://scanner/a\tb",
+    "http://scanner/a\nb",
+    "http://scanner/a\001b",
+    "http://scanner:0",
+    "http://scanner:65536",
+    "http://scanner:-1",
+    "http://scanner:abc",
+    "http://scanner:",
+    "http://[invalid]",
+  };
+  http_scanner_connector_t conn = http_scanner_connector_new ();
+  http_scanner_connector_builder (conn, HTTP_SCANNER_BASE_URL,
+                                  "https://original:8443/gateway");
+  for (gsize i = 0; i < G_N_ELEMENTS (invalid); i++)
+    {
+      gchar *protocol = conn->protocol, *host = conn->host,
+            *prefix = conn->path_prefix;
+      assert_that (http_scanner_connector_builder (conn, HTTP_SCANNER_BASE_URL,
+                                                   invalid[i]),
+                   is_equal_to (HTTP_SCANNER_INVALID_VALUE));
+      assert_that (conn->protocol == protocol);
+      assert_that (conn->host == host);
+      assert_that (conn->path_prefix == prefix);
+      assert_that (conn->port, is_equal_to (8443));
+    }
+  http_scanner_resp_t response = http_scanner_get_health_alive (conn);
+  assert_that (response->code, is_equal_to (200));
+  assert_that (last_sent_url, is_equal_to_string (
+                                "https://original:8443/gateway/health/alive"));
+  http_scanner_response_cleanup (response);
+  assert_that (
+    http_scanner_connector_builder (NULL, HTTP_SCANNER_BASE_URL, NULL),
+    is_equal_to (HTTP_SCANNER_NOT_INITIALIZED));
+  assert_that (
+    http_scanner_connector_builder (conn, HTTP_SCANNER_BASE_URL + 1, "url"),
+    is_equal_to (HTTP_SCANNER_INVALID_OPT));
+  http_scanner_connector_free (conn);
+}
+
+Ensure (http_scanner, base_url_setter_order_preserves_other_options)
+{
+  http_scanner_connector_t conn = http_scanner_connector_new ();
+  int port = 8080;
+  http_scanner_connector_builder (conn, HTTP_SCANNER_CA_CERT, "ca");
+  http_scanner_connector_builder (conn, HTTP_SCANNER_CERT, "cert");
+  http_scanner_connector_builder (conn, HTTP_SCANNER_KEY, "key");
+  http_scanner_connector_builder (conn, HTTP_SCANNER_API_KEY, "api-key");
+  http_scanner_connector_builder (conn, HTTP_SCANNER_SCAN_ID, "scan-id");
+  http_scanner_connector_builder (conn, HTTP_SCANNER_SCAN_PREFIX, "engine");
+  http_scanner_connector_builder (conn, HTTP_SCANNER_UNIX_SOCKET_PATH,
+                                  "/scanner.sock");
+  http_scanner_connector_builder (conn, HTTP_SCANNER_BASE_URL,
+                                  "https://scanner:8443/old");
+  http_scanner_connector_builder (conn, HTTP_SCANNER_PROTOCOL, "http");
+  http_scanner_connector_builder (conn, HTTP_SCANNER_HOST, "replacement");
+  http_scanner_connector_builder (conn, HTTP_SCANNER_PORT, &port);
+  http_scanner_connector_builder (conn, HTTP_SCANNER_PATH_PREFIX, "override");
+  assert_that (conn->protocol, is_equal_to_string ("http"));
+  assert_that (conn->host, is_equal_to_string ("replacement"));
+  assert_that (conn->port, is_equal_to (8080));
+  assert_that (conn->path_prefix, is_equal_to_string ("override"));
+  http_scanner_connector_builder (conn, HTTP_SCANNER_BASE_URL, "https://final");
+  assert_that (conn->protocol, is_equal_to_string ("https"));
+  assert_that (conn->host, is_equal_to_string ("final"));
+  assert_that (conn->port, is_equal_to (443));
+  assert_that (conn->path_prefix, is_null);
+  assert_that (conn->ca_cert, is_equal_to_string ("ca"));
+  assert_that (conn->cert, is_equal_to_string ("cert"));
+  assert_that (conn->key, is_equal_to_string ("key"));
+  assert_that (conn->apikey, is_equal_to_string ("api-key"));
+  assert_that (conn->scan_id, is_equal_to_string ("scan-id"));
+  assert_that (conn->scan_prefix, is_equal_to_string ("engine"));
+  assert_that (conn->unix_socket_path, is_equal_to_string ("/scanner.sock"));
+  GString *path = build_scan_id_endpoint_path (conn, "status");
+  assert_that (path->str, is_equal_to_string ("/engine/scans/scan-id/status"));
+  g_string_free (path, TRUE);
+  http_scanner_connector_free (conn);
+}
+
 static http_scanner_connector_t
 mock_connector_with_multi_new (void)
 {
@@ -1139,6 +1279,12 @@ main (int argc, char **argv)
   add_test_with_context (
     suite, http_scanner,
     http_scanner_process_request_multi_finished_transmission);
+
+  add_test_with_context (suite, http_scanner, base_url_sets_existing_fields);
+  add_test_with_context (suite, http_scanner,
+                         base_url_rejection_preserves_endpoint);
+  add_test_with_context (suite, http_scanner,
+                         base_url_setter_order_preserves_other_options);
 
   if (argc > 1)
     ret = run_single_test (suite, argv[1], create_text_reporter ());

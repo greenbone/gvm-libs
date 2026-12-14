@@ -57,6 +57,80 @@ http_scanner_connector_new (void)
   return connector;
 }
 
+/**
+ * @brief Atomically replace connector endpoint fields from a base URL.
+ *
+ * HTTP_SCANNER_BASE_URL accepts a non-NULL const char * containing an absolute
+ * HTTP(S) URL without credentials, query, or fragment. The URL is copied and
+ * atomically replaces protocol, host, port (80/443 when omitted), and common
+ * path prefix. A missing path clears the previous prefix. Invalid URLs leave
+ * the endpoint unchanged. Later individual setters override their fields;
+ * other options and existing request path construction remain unchanged.
+ *
+ * @param conn Initialized connector whose endpoint fields are to be replaced.
+ * @param value Non-NULL HTTP(S) base URL, copied during parsing.
+ *
+ * @return HTTP_SCANNER_OK on success, or HTTP_SCANNER_INVALID_VALUE on invalid
+ *         input or parsing failure, leaving the endpoint unchanged.
+ */
+static http_scanner_error_t
+set_base_url (http_scanner_connector_t conn, const gchar *value)
+{
+  gchar *normalized = g_strdup (value);
+  CURLU *url = NULL;
+  char *scheme = NULL, *host = NULL, *port = NULL, *path = NULL;
+  char *zone = NULL;
+  http_scanner_error_t result = HTTP_SCANNER_INVALID_VALUE;
+
+  if (!gvm_http_normalize_base_url (normalized, GVM_HTTP_SCHEME_HTTP_HTTPS))
+    goto out;
+  url = curl_url ();
+  if (!url
+      || curl_url_set (url, CURLUPART_URL, normalized,
+                       CURLU_DISALLOW_USER | CURLU_PATH_AS_IS)
+           != CURLUE_OK
+      || curl_url_get (url, CURLUPART_SCHEME, &scheme, 0) != CURLUE_OK
+      || curl_url_get (url, CURLUPART_HOST, &host, 0) != CURLUE_OK
+      || curl_url_get (url, CURLUPART_PORT, &port, CURLU_DEFAULT_PORT)
+           != CURLUE_OK
+      || curl_url_get (url, CURLUPART_PATH, &path, 0) != CURLUE_OK)
+    goto out;
+  CURLUcode zone_result = curl_url_get (url, CURLUPART_ZONEID, &zone, 0);
+  if (zone_result != CURLUE_OK && zone_result != CURLUE_NO_ZONEID)
+    goto out;
+
+  /* HOST includes IPv6 brackets, but libcurl returns the scope
+   * separately.
+   */
+  gchar *new_host =
+    zone ? g_strdup_printf ("%.*s%%25%s]", (int) strlen (host) - 1, host, zone)
+         : g_strdup (host);
+  gsize length = strlen (path);
+  while (length && path[length - 1] == '/')
+    path[--length] = '\0';
+  gchar *new_protocol = g_ascii_strdown (scheme, -1);
+  gchar *new_path = length ? g_strdup (path) : NULL;
+
+  g_free (conn->protocol);
+  g_free (conn->host);
+  g_free (conn->path_prefix);
+  conn->protocol = new_protocol;
+  conn->host = new_host;
+  conn->port = (int) g_ascii_strtoull (port, NULL, 10);
+  conn->path_prefix = new_path;
+  result = HTTP_SCANNER_OK;
+
+out:
+  g_free (normalized);
+  curl_free (scheme);
+  curl_free (host);
+  curl_free (port);
+  curl_free (path);
+  curl_free (zone);
+  curl_url_cleanup (url);
+  return result;
+}
+
 /** @brief Build an HTTP scanner connector.
  *
  *  Receive option name and value to build the HTTP scanner connector.
@@ -74,7 +148,7 @@ http_scanner_connector_builder (http_scanner_connector_t conn,
   if (conn == NULL)
     return HTTP_SCANNER_NOT_INITIALIZED;
 
-  if (opt < HTTP_SCANNER_CA_CERT || opt > HTTP_SCANNER_UNIX_SOCKET_PATH)
+  if (opt < HTTP_SCANNER_CA_CERT || opt > HTTP_SCANNER_BASE_URL)
     return HTTP_SCANNER_INVALID_OPT;
 
   if (val == NULL)
@@ -82,6 +156,8 @@ http_scanner_connector_builder (http_scanner_connector_t conn,
 
   switch (opt)
     {
+    case HTTP_SCANNER_BASE_URL:
+      return set_base_url (conn, val);
     case HTTP_SCANNER_CA_CERT:
       g_free (conn->ca_cert);
       conn->ca_cert = g_strdup ((char *) val);
