@@ -12,6 +12,7 @@
 #define _GVM_BASE_CREDENTIALS_H
 
 #include <glib.h>
+#include <time.h>
 
 /**
  * @brief A username password pair.
@@ -42,6 +43,8 @@ typedef struct
   ///< Current JSON web token of user.
   /*@null@ */ gchar *refresh_token;
   ///< Current refresh token of user.
+  time_t refresh_token_expiration_time;
+  ///< Refresh token expiration as Unix seconds, or zero when absent.
 } credentials_t;
 
 void
