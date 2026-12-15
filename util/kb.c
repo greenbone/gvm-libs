@@ -608,6 +608,8 @@ redis_find (const char *kb_path, const char *key)
       rep = redisCommand (kbr->rctx, "SELECT %u", i);
       if (rep == NULL || rep->type != REDIS_REPLY_STATUS)
         {
+          if (rep != NULL)
+            freeReplyObject (rep);
           redisFree (kbr->rctx);
           kbr->rctx = NULL;
         }
