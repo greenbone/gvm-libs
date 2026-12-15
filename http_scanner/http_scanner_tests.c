@@ -59,7 +59,9 @@ gvm_http_request_unix (const gchar *url, gvm_http_method_t method,
   (void) key;
   (void) stream;
 
+  g_free (last_sent_url);
   last_sent_url = g_strdup (url);
+  g_free (last_sent_socket_path);
   last_sent_socket_path = g_strdup (sock_path);
 
   gvm_http_response_t *response = g_malloc0 (sizeof (gvm_http_response_t));
@@ -121,7 +123,8 @@ gvm_http_new (const gchar *url, gvm_http_method_t method, const gchar *payload,
               const gchar *client_cert, const gchar *client_key,
               gvm_http_response_stream_t res)
 {
-  (void) url;
+  g_free (last_sent_url);
+  last_sent_url = g_strdup (url);
   (void) method;
   (void) payload;
   (void) headers;
@@ -135,22 +138,20 @@ gvm_http_new (const gchar *url, gvm_http_method_t method, const gchar *payload,
   return &mock_http;
 }
 
-Ensure (http_scanner, base_url_sets_existing_fields)
+Ensure (http_scanner, base_url_stored_and_normalized)
 {
   const struct
   {
-    const char *input, *protocol, *host, *prefix;
-    int port;
+    const char *input, *normalized;
   } cases[] = {
-    {" \thttps://scanner:8443/gateway///\r\n", "https", "scanner", "/gateway",
-     8443},
-    {"http://scanner", "http", "scanner", NULL, 80},
-    {"HTTPS://scanner/", "https", "scanner", NULL, 443},
-    {"http://127.0.0.1:1/nested/path", "http", "127.0.0.1", "/nested/path", 1},
-    {"https://[2001:db8::1]:65535", "https", "[2001:db8::1]", NULL, 65535},
-    {"http://[::1]/", "http", "[::1]", NULL, 80},
-    {"https://[fe80::1%25eth0]/a%2Fb/%20", "https", "[fe80::1%25eth0]",
-     "/a%2Fb/%20", 443},
+    {" \thttps://scanner:8443/gateway///\r\n", "https://scanner:8443/gateway"},
+    {"http://scanner", "http://scanner"},
+    {"HTTPS://scanner/", "HTTPS://scanner"},
+    {"http://127.0.0.1:1/nested/path", "http://127.0.0.1:1/nested/path"},
+    {"https://[2001:db8::1]:65535", "https://[2001:db8::1]:65535"},
+    {"http://[::1]/", "http://[::1]"},
+    {"https://[fe80::1%25eth0]/a%2Fb/%20",
+     "https://[fe80::1%25eth0]/a%2Fb/%20"},
   };
   http_scanner_connector_t conn = http_scanner_connector_new ();
   for (gsize i = 0; i < G_N_ELEMENTS (cases); i++)
@@ -161,20 +162,19 @@ Ensure (http_scanner, base_url_sets_existing_fields)
         is_equal_to (HTTP_SCANNER_OK));
       memset (input, 'x', strlen (input));
       g_free (input);
-      assert_that (conn->protocol, is_equal_to_string (cases[i].protocol));
-      assert_that (conn->host, is_equal_to_string (cases[i].host));
-      assert_that (conn->port, is_equal_to (cases[i].port));
-      if (cases[i].prefix)
-        assert_that (conn->path_prefix, is_equal_to_string (cases[i].prefix));
-      else
-        assert_that (conn->path_prefix, is_null);
+      assert_that (conn->base_url, is_equal_to_string (cases[i].normalized));
+      assert_that (conn->protocol, is_null);
+      assert_that (conn->host, is_null);
+      assert_that (conn->port, is_equal_to (0));
+      assert_that (conn->path_prefix, is_null);
+      http_scanner_resp_t response = http_scanner_get_health_alive (conn);
+      gchar *expected =
+        g_strconcat (cases[i].normalized, "/health/alive", NULL);
+      assert_that (response->code, is_equal_to (200));
+      assert_that (last_sent_url, is_equal_to_string (expected));
+      g_free (expected);
+      http_scanner_response_cleanup (response);
     }
-  http_scanner_resp_t response = http_scanner_get_health_alive (conn);
-  assert_that (response->code, is_equal_to (200));
-  assert_that (
-    last_sent_url,
-    is_equal_to_string ("https://[fe80::1%25eth0]:443/a%2Fb/%20/health/alive"));
-  http_scanner_response_cleanup (response);
   http_scanner_connector_free (conn);
 }
 
@@ -207,25 +207,37 @@ Ensure (http_scanner, base_url_rejection_preserves_endpoint)
     "http://[invalid]",
   };
   http_scanner_connector_t conn = http_scanner_connector_new ();
-  http_scanner_connector_builder (conn, HTTP_SCANNER_BASE_URL,
-                                  "https://original:8443/gateway");
-  for (gsize i = 0; i < G_N_ELEMENTS (invalid); i++)
+  int port = 8443;
+  http_scanner_connector_builder (conn, HTTP_SCANNER_PROTOCOL, "https");
+  http_scanner_connector_builder (conn, HTTP_SCANNER_HOST, "original");
+  http_scanner_connector_builder (conn, HTTP_SCANNER_PORT, &port);
+  http_scanner_connector_builder (conn, HTTP_SCANNER_PATH_PREFIX, "/gateway");
+  for (int mode = 0; mode < 2; mode++)
     {
-      gchar *protocol = conn->protocol, *host = conn->host,
-            *prefix = conn->path_prefix;
-      assert_that (http_scanner_connector_builder (conn, HTTP_SCANNER_BASE_URL,
-                                                   invalid[i]),
-                   is_equal_to (HTTP_SCANNER_INVALID_VALUE));
-      assert_that (conn->protocol == protocol);
-      assert_that (conn->host == host);
-      assert_that (conn->path_prefix == prefix);
-      assert_that (conn->port, is_equal_to (8443));
+      if (mode)
+        http_scanner_connector_builder (conn, HTTP_SCANNER_BASE_URL,
+                                        "https://original:8443/gateway");
+      for (gsize i = 0; i < G_N_ELEMENTS (invalid); i++)
+        {
+          gchar *base_url = conn->base_url;
+          gchar *protocol = conn->protocol, *host = conn->host,
+                *prefix = conn->path_prefix;
+          assert_that (http_scanner_connector_builder (
+                         conn, HTTP_SCANNER_BASE_URL, invalid[i]),
+                       is_equal_to (HTTP_SCANNER_INVALID_VALUE));
+          assert_that (conn->base_url == base_url);
+          assert_that (conn->protocol == protocol);
+          assert_that (conn->host == host);
+          assert_that (conn->path_prefix == prefix);
+          assert_that (conn->port, is_equal_to (mode ? 0 : port));
+        }
+      http_scanner_resp_t response = http_scanner_get_health_alive (conn);
+      assert_that (response->code, is_equal_to (200));
+      assert_that (
+        last_sent_url,
+        is_equal_to_string ("https://original:8443/gateway/health/alive"));
+      http_scanner_response_cleanup (response);
     }
-  http_scanner_resp_t response = http_scanner_get_health_alive (conn);
-  assert_that (response->code, is_equal_to (200));
-  assert_that (last_sent_url, is_equal_to_string (
-                                "https://original:8443/gateway/health/alive"));
-  http_scanner_response_cleanup (response);
   assert_that (
     http_scanner_connector_builder (NULL, HTTP_SCANNER_BASE_URL, NULL),
     is_equal_to (HTTP_SCANNER_NOT_INITIALIZED));
@@ -253,14 +265,16 @@ Ensure (http_scanner, base_url_setter_order_preserves_other_options)
   http_scanner_connector_builder (conn, HTTP_SCANNER_HOST, "replacement");
   http_scanner_connector_builder (conn, HTTP_SCANNER_PORT, &port);
   http_scanner_connector_builder (conn, HTTP_SCANNER_PATH_PREFIX, "override");
+  assert_that (conn->base_url, is_null);
   assert_that (conn->protocol, is_equal_to_string ("http"));
   assert_that (conn->host, is_equal_to_string ("replacement"));
   assert_that (conn->port, is_equal_to (8080));
   assert_that (conn->path_prefix, is_equal_to_string ("override"));
   http_scanner_connector_builder (conn, HTTP_SCANNER_BASE_URL, "https://final");
-  assert_that (conn->protocol, is_equal_to_string ("https"));
-  assert_that (conn->host, is_equal_to_string ("final"));
-  assert_that (conn->port, is_equal_to (443));
+  assert_that (conn->base_url, is_equal_to_string ("https://final"));
+  assert_that (conn->protocol, is_null);
+  assert_that (conn->host, is_null);
+  assert_that (conn->port, is_equal_to (0));
   assert_that (conn->path_prefix, is_null);
   assert_that (conn->ca_cert, is_equal_to_string ("ca"));
   assert_that (conn->cert, is_equal_to_string ("cert"));
@@ -272,6 +286,113 @@ Ensure (http_scanner, base_url_setter_order_preserves_other_options)
   GString *path = build_scan_id_endpoint_path (conn, "status");
   assert_that (path->str, is_equal_to_string ("/engine/scans/scan-id/status"));
   g_string_free (path, TRUE);
+  http_scanner_connector_free (conn);
+}
+
+Ensure (http_scanner, endpoint_components_clear_base_url)
+{
+  const http_scanner_conn_opt_t opts[] = {
+    HTTP_SCANNER_PROTOCOL,
+    HTTP_SCANNER_HOST,
+    HTTP_SCANNER_PORT,
+    HTTP_SCANNER_PATH_PREFIX,
+  };
+  http_scanner_connector_t conn = http_scanner_connector_new ();
+  int port = 8080;
+  for (gsize i = 0; i < G_N_ELEMENTS (opts); i++)
+    {
+      http_scanner_connector_builder (conn, HTTP_SCANNER_BASE_URL,
+                                      "https://scanner/gateway");
+      gchar *base_url = conn->base_url;
+      assert_that (http_scanner_connector_builder (conn, opts[i], NULL),
+                   is_equal_to (HTTP_SCANNER_INVALID_VALUE));
+      assert_that (conn->base_url == base_url);
+      assert_that (
+        http_scanner_connector_builder (conn, HTTP_SCANNER_PROTOCOL, "ftp"),
+        is_equal_to (HTTP_SCANNER_INVALID_VALUE));
+      assert_that (conn->base_url == base_url);
+      const void *value = opts[i] == HTTP_SCANNER_PORT ? (const void *) &port
+                          : opts[i] == HTTP_SCANNER_PROTOCOL ? "http"
+                                                             : "override";
+      assert_that (http_scanner_connector_builder (conn, opts[i], value),
+                   is_equal_to (HTTP_SCANNER_OK));
+      assert_that (conn->base_url, is_null);
+    }
+  http_scanner_connector_free (conn);
+}
+
+Ensure (http_scanner, base_url_used_for_all_request_paths)
+{
+  http_scanner_connector_t conn = http_scanner_connector_new ();
+  http_scanner_connector_builder (conn, HTTP_SCANNER_BASE_URL,
+                                  "https://[fe80::1%25eth0]:8443/gate%2Fway/");
+  // Setting non-endpoint options must retain base URL mode.
+  http_scanner_connector_builder (conn, HTTP_SCANNER_API_KEY, "api-key");
+  http_scanner_connector_builder (conn, HTTP_SCANNER_SCAN_PREFIX, "gate%2Fway");
+  http_scanner_connector_builder (conn, HTTP_SCANNER_SCAN_ID, "id");
+  http_scanner_resp_t response = http_scanner_get_scan_status (conn);
+  assert_that (
+    last_sent_url,
+    is_equal_to_string (
+      "https://[fe80::1%25eth0]:8443/gate%2Fway/gate%2Fway/scans/id/status"));
+  http_scanner_response_cleanup (response);
+  response = http_scanner_get_version (conn);
+  assert_that (last_sent_url, is_equal_to_string (
+                                "https://[fe80::1%25eth0]:8443/gate%2Fway/"));
+  http_scanner_response_cleanup (response);
+  response = http_scanner_send_request (conn, HTTP_SCANNER_POST, "/auth/login/",
+                                        "{}", NULL);
+  assert_that (last_sent_url,
+               is_equal_to_string (
+                 "https://[fe80::1%25eth0]:8443/gate%2Fway/auth/login/"));
+  http_scanner_response_cleanup (response);
+  response = http_scanner_send_request (
+    conn, HTTP_SCANNER_GET, "health/performance?titles=a%2Fb", NULL, NULL);
+  assert_that (last_sent_url,
+               is_equal_to_string ("https://[fe80::1%25eth0]:8443/gate%2Fway/"
+                                   "health/performance?titles=a%2Fb"));
+  http_scanner_response_cleanup (response);
+  response = http_scanner_init_request_multi (conn, "/vts?filter=a%2Fb/");
+  assert_that (response->code, is_equal_to (RESP_CODE_OK));
+  assert_that (last_sent_url,
+               is_equal_to_string (
+                 "https://[fe80::1%25eth0]:8443/gate%2Fway/vts?filter=a%2Fb/"));
+  http_scanner_response_cleanup (response);
+
+  http_scanner_connector_builder (conn, HTTP_SCANNER_UNIX_SOCKET_PATH,
+                                  "/scanner.sock");
+  response = http_scanner_get_scan_status (conn);
+  assert_that (last_sent_url,
+               is_equal_to_string (
+                 "http://127.0.0.1/gate%2Fway/gate%2Fway/scans/id/status"));
+  assert_that (last_sent_socket_path, is_equal_to_string ("/scanner.sock"));
+  http_scanner_response_cleanup (response);
+  http_scanner_connector_builder (conn, HTTP_SCANNER_BASE_URL,
+                                  "https://scanner/");
+  response = http_scanner_get_health_alive (conn);
+  assert_that (last_sent_url,
+               is_equal_to_string ("http://127.0.0.1/health/alive"));
+  http_scanner_response_cleanup (response);
+  http_scanner_connector_free (conn);
+}
+
+Ensure (http_scanner, component_request_behavior_unchanged)
+{
+  http_scanner_connector_t conn = http_scanner_connector_new ();
+  int port = 9390;
+  http_scanner_connector_builder (conn, HTTP_SCANNER_PROTOCOL, "https");
+  http_scanner_connector_builder (conn, HTTP_SCANNER_HOST, "scanner");
+  http_scanner_connector_builder (conn, HTTP_SCANNER_PORT, &port);
+  http_scanner_connector_builder (conn, HTTP_SCANNER_PATH_PREFIX, "/gateway");
+  http_scanner_resp_t response =
+    http_scanner_send_request (conn, HTTP_SCANNER_GET, "/auth/", NULL, NULL);
+  assert_that (last_sent_url,
+               is_equal_to_string ("https://scanner:9390/auth/"));
+  http_scanner_response_cleanup (response);
+  response = http_scanner_init_request_multi (conn, "/vts?filter=path/");
+  assert_that (last_sent_url,
+               is_equal_to_string ("https://scanner:9390/vts?filter=path/"));
+  http_scanner_response_cleanup (response);
   http_scanner_connector_free (conn);
 }
 
@@ -1280,11 +1401,18 @@ main (int argc, char **argv)
     suite, http_scanner,
     http_scanner_process_request_multi_finished_transmission);
 
-  add_test_with_context (suite, http_scanner, base_url_sets_existing_fields);
+  add_test_with_context (suite, http_scanner, base_url_stored_and_normalized);
   add_test_with_context (suite, http_scanner,
                          base_url_rejection_preserves_endpoint);
   add_test_with_context (suite, http_scanner,
                          base_url_setter_order_preserves_other_options);
+
+  add_test_with_context (suite, http_scanner,
+                         endpoint_components_clear_base_url);
+  add_test_with_context (suite, http_scanner,
+                         base_url_used_for_all_request_paths);
+  add_test_with_context (suite, http_scanner,
+                         component_request_behavior_unchanged);
 
   if (argc > 1)
     ret = run_single_test (suite, argv[1], create_text_reporter ());
