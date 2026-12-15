@@ -1,3 +1,4 @@
+FROM ghcr.io/greenbone/asset-identity:latest AS asset_identity
 FROM ghcr.io/greenbone/gvm-auth-lib:latest AS gvm_auth
 FROM debian:stable-slim AS build
 
@@ -22,6 +23,7 @@ RUN --mount=type=bind,source=.github,target=/source/ \
   && rm -rf /var/lib/apt/lists/*
 
 COPY --from=gvm_auth /install/ /
+COPY --from=asset_identity /install/ /
 COPY --from=build /install/ /
 
 RUN ldconfig

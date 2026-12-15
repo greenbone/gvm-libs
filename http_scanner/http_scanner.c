@@ -29,6 +29,7 @@ struct http_scanner_connector
   gchar *cert;        /**< Client certificate. */
   gchar *key;         /**< Client key. */
   gchar *apikey;      /**< API key for authentication. */
+  gchar *base_url;    /**< Complete base URL, exclusive with endpoint fields. */
   gchar *host;        /**< server hostname. */
   gchar *path_prefix; /**< Path prefix for all endpoints. */
   gchar *scan_prefix; /**< Scan prefix for scan endpoints. */
@@ -57,9 +58,88 @@ http_scanner_connector_new (void)
   return connector;
 }
 
+/**
+ * @brief Store a validated base URL and clear the individual endpoint fields.
+ *
+ * The URL is copied and normalized without decomposing it. Credentials, query,
+ * and fragment are rejected. Scan prefix, credentials, and transport options
+ * remain unchanged.
+ *
+ * @param conn Initialized connector whose endpoint is to be replaced.
+ * @param value Non-NULL HTTP(S) base URL, copied during validation.
+ *
+ * @return HTTP_SCANNER_OK on success, or HTTP_SCANNER_INVALID_VALUE on invalid
+ *         input or parsing failure, leaving the endpoint unchanged.
+ */
+static http_scanner_error_t
+set_base_url (http_scanner_connector_t conn, const gchar *value)
+{
+  gchar *normalized = g_strdup (value);
+  if (!gvm_http_normalize_base_url (normalized, GVM_HTTP_SCHEME_HTTP_HTTPS))
+    {
+      g_free (normalized);
+      return HTTP_SCANNER_INVALID_VALUE;
+    }
+
+  g_free (conn->base_url);
+  conn->base_url = normalized;
+  g_clear_pointer (&conn->protocol, g_free);
+  g_clear_pointer (&conn->host, g_free);
+  g_clear_pointer (&conn->path_prefix, g_free);
+  conn->port = 0;
+  return HTTP_SCANNER_OK;
+}
+
+/**
+ * @brief Build a full request URL from the active endpoint representation.
+ *
+ * @param conn Connector containing a base URL or individual endpoint fields.
+ * @param path Request path, including any scan prefix and query string.
+ * @param unix_transport Whether to use the HTTP loopback authority for a Unix
+ *                       socket, preserving the base URL's path.
+ *
+ * @return Newly allocated URL to be freed with g_free(), or NULL if the
+ *         endpoint is incomplete or URL parsing fails.
+ */
+static gchar *
+build_request_url (http_scanner_connector_t conn, const gchar *path,
+                   gboolean unix_transport)
+{
+  if (conn->base_url)
+    {
+      const gchar *separator = path[0] == '/' ? "" : "/";
+      if (!unix_transport)
+        return g_strconcat (conn->base_url, separator, path, NULL);
+
+      CURLU *url = curl_url ();
+      char *prefix = NULL;
+      gchar *result = NULL;
+      if (url
+          && curl_url_set (url, CURLUPART_URL, conn->base_url, CURLU_PATH_AS_IS)
+               == CURLUE_OK
+          && curl_url_get (url, CURLUPART_PATH, &prefix, 0) == CURLUE_OK)
+        result = g_strconcat ("http://127.0.0.1",
+                              strcmp (prefix, "/") == 0 ? "" : prefix,
+                              separator, path, NULL);
+      curl_free (prefix);
+      curl_url_cleanup (url);
+      return result;
+    }
+  if (unix_transport)
+    return g_strdup_printf ("http://127.0.0.1%s", path);
+  if (!conn->protocol || !conn->host || !conn->port)
+    return NULL;
+  return g_strdup_printf ("%s://%s:%d%s", conn->protocol, conn->host,
+                          conn->port, path);
+}
+
 /** @brief Build an HTTP scanner connector.
  *
  *  Receive option name and value to build the HTTP scanner connector.
+ *  Setting HTTP_SCANNER_BASE_URL clears protocol, host, port, and path prefix.
+ *  Successfully setting any of these individual endpoint options clears the
+ *  base URL and selects component mode; configure all required components
+ *  before sending a request. Invalid values leave the active mode unchanged.
  *
  *  @param conn   the HTTP scanner connector information.
  *  @param opt    option to set.
@@ -74,7 +154,7 @@ http_scanner_connector_builder (http_scanner_connector_t conn,
   if (conn == NULL)
     return HTTP_SCANNER_NOT_INITIALIZED;
 
-  if (opt < HTTP_SCANNER_CA_CERT || opt > HTTP_SCANNER_UNIX_SOCKET_PATH)
+  if (opt < HTTP_SCANNER_CA_CERT || opt > HTTP_SCANNER_BASE_URL)
     return HTTP_SCANNER_INVALID_OPT;
 
   if (val == NULL)
@@ -82,6 +162,8 @@ http_scanner_connector_builder (http_scanner_connector_t conn,
 
   switch (opt)
     {
+    case HTTP_SCANNER_BASE_URL:
+      return set_base_url (conn, val);
     case HTTP_SCANNER_CA_CERT:
       g_free (conn->ca_cert);
       conn->ca_cert = g_strdup ((char *) val);
@@ -132,6 +214,10 @@ http_scanner_connector_builder (http_scanner_connector_t conn,
       return HTTP_SCANNER_INVALID_OPT;
     };
 
+  if (opt == HTTP_SCANNER_PROTOCOL || opt == HTTP_SCANNER_HOST
+      || opt == HTTP_SCANNER_PORT || opt == HTTP_SCANNER_PATH_PREFIX)
+    g_clear_pointer (&conn->base_url, g_free);
+
   return HTTP_SCANNER_OK;
 }
 
@@ -153,6 +239,7 @@ http_scanner_connector_free (http_scanner_connector_t conn)
   g_free (conn->cert);
   g_free (conn->key);
   g_free (conn->apikey);
+  g_free (conn->base_url);
   g_free (conn->protocol);
   g_free (conn->host);
   g_free (conn->path_prefix);
@@ -223,7 +310,8 @@ init_customheader (const gchar *apikey, gboolean contenttype)
  * metadata chunk by chunk.
  *
  * @param conn Connector struct with the data necessary for the connection
- * @param path The resource path.
+ * @param path The resource path appended to the base URL when set. In
+ *             component mode, include any common path prefix.
  *
  * @return The response.
  */
@@ -245,8 +333,14 @@ http_scanner_init_request_multi (http_scanner_connector_t conn,
       return response;
     }
 
-  gchar *url = g_strdup_printf ("%s://%s:%d%s", conn->protocol, conn->host,
-                                conn->port, path);
+  gchar *url = build_request_url (conn, path, FALSE);
+  if (!url)
+    {
+      response->code = RESP_CODE_ERR;
+      response->body =
+        g_strdup ("{\"error\": \"Missing URL components in connector\"}");
+      return response;
+    }
 
   customheader = init_customheader (conn->apikey, FALSE);
 
@@ -405,7 +499,8 @@ get_http_method (http_scanner_method_t method)
  * @param conn The `http_scanner_connector_t` containing server and certificate
  * details.
  * @param method The HTTP method (GET, POST, etc.).
- * @param path The resource path (e.g., `/scans`).
+ * @param path The resource path (e.g., `/scans`), appended to the base URL
+ *             when set. In component mode, include any common path prefix.
  * @param data The request payload (if applicable).
  * @param header_name The header key to extract from the response.
  *
@@ -431,22 +526,14 @@ http_scanner_send_request (http_scanner_connector_t conn,
       return response;
     }
 
-  gchar *url = NULL;
-  if (conn->unix_socket_path && conn->unix_socket_path[0] != '\0')
+  gchar *url = build_request_url (
+    conn, path, conn->unix_socket_path && conn->unix_socket_path[0] != '\0');
+  if (!url)
     {
-      url = g_strdup_printf ("http://127.0.0.1%s", path);
-    }
-  else
-    {
-      if (!conn->protocol || !conn->host || !conn->port)
-        {
-          g_warning ("%s: Missing URL components", __func__);
-          response->body =
-            g_strdup ("{\"error\": \"Missing URL components in connector\"}");
-          return response;
-        }
-      url = g_strdup_printf ("%s://%s:%d%s", conn->protocol, conn->host,
-                             conn->port, path);
+      g_warning ("%s: Missing URL components", __func__);
+      response->body =
+        g_strdup ("{\"error\": \"Missing URL components in connector\"}");
+      return response;
     }
 
   if (!conn->stream_resp)
