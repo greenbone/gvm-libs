@@ -1,3 +1,4 @@
+FROM ghcr.io/greenbone/asset-identity:latest AS asset_identity
 FROM debian:oldstable-slim AS build
 
 ARG DEBIAN_FRONTEND=noninteractive
@@ -19,6 +20,7 @@ RUN --mount=type=bind,source=.github,target=/source/ \
   /source/runtime-dependencies.oldstable.list \
   && rm -rf /var/lib/apt/lists/*
 
+COPY --from=asset_identity /install/ /
 COPY --from=build /install/ /
 
 RUN ldconfig
