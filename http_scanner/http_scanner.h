@@ -42,6 +42,13 @@ enum HTTP_SCANNER_CONNECTOR_OPTS
   HTTP_SCANNER_SCAN_PREFIX,
   HTTP_SCANNER_UNIX_SOCKET_PATH,
   HTTP_SCANNER_BASE_URL,
+  HTTP_SCANNER_CONNECT_TIMEOUT_MS,
+  /**< Connection timeout in milliseconds, value type: const long *.
+   * Default: 0; values <= 0 retain libcurl's default connection timeout. */
+  HTTP_SCANNER_REQUEST_TIMEOUT_MS,
+  /**< Total request timeout in milliseconds, value type: const long *.
+   * Default: 0; values <= 0 impose no total timeout. Includes connection setup.
+   * For multi requests, this limits the entire transfer, not each poll. */
 };
 
 /** @brief Members of an HTTP scanner result. */

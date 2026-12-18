@@ -10,9 +10,16 @@
 #include <cgreen/constraint_syntax_helpers.h>
 #include <cgreen/internal/c_assertions.h>
 #include <cgreen/mocks.h>
+#include <stdarg.h>
+
+#undef curl_easy_setopt
 
 static gchar *last_sent_url = NULL;
 static gchar *last_sent_socket_path = NULL;
+static long last_connect_timeout_ms;
+static long last_request_timeout_ms;
+static guint connect_timeout_calls;
+static guint request_timeout_calls;
 static int mock_multi_perform_calls = 0;
 static int mock_multi_perform_running_handles = 0;
 static int mock_multi_poll_calls = 0;
@@ -28,6 +35,10 @@ BeforeEach (http_scanner)
   g_clear_pointer (&last_sent_url, g_free);
   g_clear_pointer (&last_sent_socket_path, g_free);
 
+  last_connect_timeout_ms = 0;
+  last_request_timeout_ms = 0;
+  connect_timeout_calls = 0;
+  request_timeout_calls = 0;
   mock_multi_perform_calls = 0;
   mock_multi_poll_calls = 0;
   mock_multi_perform_running_handles = 0;
@@ -45,12 +56,14 @@ AfterEach (http_scanner)
 
 /* Mocks */
 gvm_http_response_t *
-gvm_http_request_unix (const gchar *url, gvm_http_method_t method,
-                       const gchar *payload, gvm_http_headers_t *headers,
-                       const gchar *ca_cert, const gchar *cert,
-                       const gchar *key, const gchar *sock_path,
-                       gvm_http_response_stream_t stream)
+gvm_http_request_unix_with_timeouts (
+  const gchar *url, gvm_http_method_t method, const gchar *payload,
+  gvm_http_headers_t *headers, const gchar *ca_cert, const gchar *cert,
+  const gchar *key, const gchar *sock_path, gvm_http_response_stream_t stream,
+  long connect_timeout_ms, long request_timeout_ms)
 {
+  last_connect_timeout_ms = connect_timeout_ms;
+  last_request_timeout_ms = request_timeout_ms;
   (void) method;
   (void) payload;
   (void) headers;
@@ -70,6 +83,30 @@ gvm_http_request_unix (const gchar *url, gvm_http_method_t method,
   response->size = strlen (response->data);
 
   return response;
+}
+
+/* Capture timeout options without passing the mock handle to libcurl. */
+CURLcode
+curl_easy_setopt (CURL *handle, CURLoption option, ...)
+{
+  assert_that (handle == mock_http.handler);
+  va_list args;
+  va_start (args, option);
+  switch (option)
+    {
+    case CURLOPT_CONNECTTIMEOUT_MS:
+      last_connect_timeout_ms = va_arg (args, long);
+      connect_timeout_calls++;
+      break;
+    case CURLOPT_TIMEOUT_MS:
+      last_request_timeout_ms = va_arg (args, long);
+      request_timeout_calls++;
+      break;
+    default:
+      fail_test ("Unexpected curl option");
+    }
+  va_end (args);
+  return CURLE_OK;
 }
 
 gvm_http_multi_result_t
@@ -136,6 +173,106 @@ gvm_http_new (const gchar *url, gvm_http_method_t method, const gchar *payload,
   mock_http.handler = (CURL *) &mock_http;
 
   return &mock_http;
+}
+
+Ensure (http_scanner, connector_timeout_options)
+{
+  http_scanner_connector_t conn = http_scanner_connector_new ();
+  const long values[] = {1234, G_MAXLONG, 0, -1, G_MINLONG};
+  assert_that (conn->connect_timeout_ms, is_equal_to (0));
+  assert_that (conn->request_timeout_ms, is_equal_to (0));
+  for (gsize i = 0; i < G_N_ELEMENTS (values); i++)
+    {
+      assert_that (http_scanner_connector_builder (
+                     conn, HTTP_SCANNER_CONNECT_TIMEOUT_MS, &values[i]),
+                   is_equal_to (HTTP_SCANNER_OK));
+      assert_that (http_scanner_connector_builder (
+                     conn, HTTP_SCANNER_REQUEST_TIMEOUT_MS, &values[i]),
+                   is_equal_to (HTTP_SCANNER_OK));
+      assert_that (conn->connect_timeout_ms, is_equal_to (values[i]));
+      assert_that (conn->request_timeout_ms, is_equal_to (values[i]));
+      assert_that (http_scanner_connector_builder (
+                     conn, HTTP_SCANNER_CONNECT_TIMEOUT_MS, NULL),
+                   is_equal_to (HTTP_SCANNER_INVALID_VALUE));
+      assert_that (http_scanner_connector_builder (
+                     conn, HTTP_SCANNER_REQUEST_TIMEOUT_MS, NULL),
+                   is_equal_to (HTTP_SCANNER_INVALID_VALUE));
+      assert_that (conn->connect_timeout_ms, is_equal_to (values[i]));
+      assert_that (conn->request_timeout_ms, is_equal_to (values[i]));
+    }
+  assert_that (http_scanner_connector_builder (
+                 NULL, HTTP_SCANNER_CONNECT_TIMEOUT_MS, &values[0]),
+               is_equal_to (HTTP_SCANNER_NOT_INITIALIZED));
+  http_scanner_connector_free (conn);
+}
+
+/* Includes independent limits, a total budget shorter than connection setup,
+ * and resetting previously configured limits to their defaults. */
+static const long timeout_cases[][2] = {
+  {0, 0},   {1234, 5678}, {G_MAXLONG, 1},   {100, 0},
+  {0, 200}, {-1, 200},    {100, G_MINLONG}, {0, 0},
+};
+
+Ensure (http_scanner, send_request_applies_timeouts)
+{
+  http_scanner_connector_t conn = http_scanner_connector_new ();
+  const gchar *socket_paths[] = {NULL, "", "/tmp/scanner.sock"};
+  http_scanner_connector_builder (conn, HTTP_SCANNER_BASE_URL,
+                                  "https://scanner");
+  for (gsize path = 0; path < G_N_ELEMENTS (socket_paths); path++)
+    {
+      if (socket_paths[path])
+        http_scanner_connector_builder (conn, HTTP_SCANNER_UNIX_SOCKET_PATH,
+                                        socket_paths[path]);
+      for (gsize i = 0; i < G_N_ELEMENTS (timeout_cases); i++)
+        {
+          http_scanner_connector_builder (conn, HTTP_SCANNER_CONNECT_TIMEOUT_MS,
+                                          &timeout_cases[i][0]);
+          http_scanner_connector_builder (conn, HTTP_SCANNER_REQUEST_TIMEOUT_MS,
+                                          &timeout_cases[i][1]);
+          http_scanner_resp_t response = http_scanner_send_request (
+            conn, HTTP_SCANNER_GET, "/scans", NULL, NULL);
+          assert_that (response->code, is_equal_to (200));
+          assert_that (last_connect_timeout_ms,
+                       is_equal_to (timeout_cases[i][0]));
+          assert_that (last_request_timeout_ms,
+                       is_equal_to (timeout_cases[i][1]));
+          assert_that (g_strcmp0 (last_sent_socket_path, socket_paths[path]),
+                       is_equal_to (0));
+          http_scanner_response_cleanup (response);
+        }
+    }
+  http_scanner_connector_free (conn);
+}
+
+Ensure (http_scanner, multi_request_applies_timeouts)
+{
+  http_scanner_connector_t conn = http_scanner_connector_new ();
+  http_scanner_connector_builder (conn, HTTP_SCANNER_BASE_URL,
+                                  "https://scanner");
+  for (gsize i = 0; i < G_N_ELEMENTS (timeout_cases); i++)
+    {
+      connect_timeout_calls = request_timeout_calls = 0;
+      http_scanner_connector_builder (conn, HTTP_SCANNER_CONNECT_TIMEOUT_MS,
+                                      &timeout_cases[i][0]);
+      http_scanner_connector_builder (conn, HTTP_SCANNER_REQUEST_TIMEOUT_MS,
+                                      &timeout_cases[i][1]);
+      http_scanner_resp_t response =
+        http_scanner_init_request_multi (conn, "/scans");
+      assert_that (response->code, is_equal_to (RESP_CODE_OK));
+      assert_that (connect_timeout_calls,
+                   is_equal_to (timeout_cases[i][0] > 0 ? 1 : 0));
+      assert_that (request_timeout_calls,
+                   is_equal_to (timeout_cases[i][1] > 0 ? 1 : 0));
+      if (timeout_cases[i][0] > 0)
+        assert_that (last_connect_timeout_ms,
+                     is_equal_to (timeout_cases[i][0]));
+      if (timeout_cases[i][1] > 0)
+        assert_that (last_request_timeout_ms,
+                     is_equal_to (timeout_cases[i][1]));
+      http_scanner_response_cleanup (response);
+    }
+  http_scanner_connector_free (conn);
 }
 
 Ensure (http_scanner, base_url_stored_and_normalized)
@@ -241,9 +378,9 @@ Ensure (http_scanner, base_url_rejection_preserves_endpoint)
   assert_that (
     http_scanner_connector_builder (NULL, HTTP_SCANNER_BASE_URL, NULL),
     is_equal_to (HTTP_SCANNER_NOT_INITIALIZED));
-  assert_that (
-    http_scanner_connector_builder (conn, HTTP_SCANNER_BASE_URL + 1, "url"),
-    is_equal_to (HTTP_SCANNER_INVALID_OPT));
+  assert_that (http_scanner_connector_builder (
+                 conn, HTTP_SCANNER_REQUEST_TIMEOUT_MS + 1, "url"),
+               is_equal_to (HTTP_SCANNER_INVALID_OPT));
   http_scanner_connector_free (conn);
 }
 
@@ -1309,6 +1446,10 @@ main (int argc, char **argv)
   TestSuite *suite;
 
   suite = create_test_suite ();
+
+  add_test_with_context (suite, http_scanner, connector_timeout_options);
+  add_test_with_context (suite, http_scanner, send_request_applies_timeouts);
+  add_test_with_context (suite, http_scanner, multi_request_applies_timeouts);
 
   add_test_with_context (suite, http_scanner, parse_results_handles_details);
   add_test_with_context (suite, http_scanner, parse_status_start_end_time);
