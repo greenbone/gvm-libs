@@ -36,7 +36,9 @@ struct http_scanner_connector
   gchar *scan_id;     /**< Scan ID. */
   int port;           /**< server port. */
   gchar *protocol;    /**< server protocol (http or https). */
-  gchar *unix_socket_path;                /**< Unix domain socket path. */
+  gchar *unix_socket_path; /**< Unix domain socket path. */
+  long connect_timeout_ms; /**< Connection timeout in milliseconds. */
+  long request_timeout_ms; /**< Total request timeout in milliseconds. */
   gvm_http_response_stream_t stream_resp; /** For response. */
 };
 
@@ -140,6 +142,9 @@ build_request_url (http_scanner_connector_t conn, const gchar *path,
  *  Successfully setting any of these individual endpoint options clears the
  *  base URL and selects component mode; configure all required components
  *  before sending a request. Invalid values leave the active mode unchanged.
+ *  Timeout options accept a const long * in milliseconds. Values <= 0 retain
+ *  the default connection timeout or impose no total request timeout.
+ *  Changes apply to requests initialized after setting the option.
  *
  *  @param conn   the HTTP scanner connector information.
  *  @param opt    option to set.
@@ -154,7 +159,7 @@ http_scanner_connector_builder (http_scanner_connector_t conn,
   if (conn == NULL)
     return HTTP_SCANNER_NOT_INITIALIZED;
 
-  if (opt < HTTP_SCANNER_CA_CERT || opt > HTTP_SCANNER_BASE_URL)
+  if (opt < HTTP_SCANNER_CA_CERT || opt > HTTP_SCANNER_REQUEST_TIMEOUT_MS)
     return HTTP_SCANNER_INVALID_OPT;
 
   if (val == NULL)
@@ -162,6 +167,12 @@ http_scanner_connector_builder (http_scanner_connector_t conn,
 
   switch (opt)
     {
+    case HTTP_SCANNER_CONNECT_TIMEOUT_MS:
+      conn->connect_timeout_ms = *((const long *) val);
+      break;
+    case HTTP_SCANNER_REQUEST_TIMEOUT_MS:
+      conn->request_timeout_ms = *((const long *) val);
+      break;
     case HTTP_SCANNER_BASE_URL:
       return set_base_url (conn, val);
     case HTTP_SCANNER_CA_CERT:
@@ -379,6 +390,13 @@ http_scanner_init_request_multi (http_scanner_connector_t conn,
       return response;
     }
 
+  if (conn->connect_timeout_ms > 0)
+    curl_easy_setopt (http->handler, CURLOPT_CONNECTTIMEOUT_MS,
+                      conn->connect_timeout_ms);
+  if (conn->request_timeout_ms > 0)
+    curl_easy_setopt (http->handler, CURLOPT_TIMEOUT_MS,
+                      conn->request_timeout_ms);
+
   gvm_http_multi_result_t multi_add_result =
     gvm_http_multi_add_handler (multi_handle, http);
   if (multi_add_result != GVM_HTTP_OK)
@@ -545,9 +563,10 @@ http_scanner_send_request (http_scanner_connector_t conn,
     init_customheader (conn->apikey, data ? TRUE : FALSE);
 
   // Send request
-  gvm_http_response_t *http_response = gvm_http_request_unix (
+  gvm_http_response_t *http_response = gvm_http_request_unix_with_timeouts (
     url, get_http_method (method), data, custom_headers, conn->ca_cert,
-    conn->cert, conn->key, conn->unix_socket_path, conn->stream_resp);
+    conn->cert, conn->key, conn->unix_socket_path, conn->stream_resp,
+    conn->connect_timeout_ms, conn->request_timeout_ms);
 
   // Check for request errors
   if (!http_response || http_response->http_status == -1)
