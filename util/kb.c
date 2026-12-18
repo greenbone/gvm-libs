@@ -1537,6 +1537,38 @@ out:
 }
 
 /**
+ * @brief Remove an item under given key of a redis list.
+ *
+ * @param[in] kb  KB handle where to remove the item from.
+ * @param[in] name  key name of the list.
+ * @param[in] val  Item value.
+ *
+ * @return 0 on success, non-null on error.
+ */
+static int
+redis_remove_int_from_list (kb_t kb, const char *name, int val)
+{
+  struct kb_redis *kbr;
+  redisReply *rep;
+  int rc = -1;
+
+  kbr = redis_kb (kb);
+  rep = redis_cmd (kbr, "LREM %s 1 %d", name, val);
+  if (!rep)
+    return -1;
+
+  if (rep->type == REDIS_REPLY_INTEGER)
+    {
+      rc = 0;
+      if (rep->integer == 0)
+        g_debug ("item '%d' not found in '%s'", val, name);
+    }
+  freeReplyObject (rep);
+
+  return rc;
+}
+
+/**
  * @brief Insert (append) a new entry under a given name.
  *
  * @param[in] kb  KB handle where to store the item.
@@ -1878,6 +1910,7 @@ static const struct kb_operations KBRedisOperations = {
   .kb_save = redis_save,
   .kb_flush = redis_flush_all,
   .kb_direct_conn = redis_direct_conn,
-  .kb_get_kb_index = redis_get_kb_index};
+  .kb_get_kb_index = redis_get_kb_index,
+  .kb_remove_int_from_list = redis_remove_int_from_list};
 
 const struct kb_operations *KBDefaultOperations = &KBRedisOperations;
