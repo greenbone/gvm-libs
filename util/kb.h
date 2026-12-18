@@ -26,6 +26,8 @@
 #define KB_PATH_DEFAULT "/run/redis/redis.sock"
 #endif
 
+#define FEATURE_KB_LREM
+
 /**
  * @brief Possible type of a kb_item.
  */
