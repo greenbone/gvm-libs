@@ -212,13 +212,16 @@ struct kb_operations
    * under a given name.
    */
   int (*kb_del_items) (kb_t, const char *);
+  /**<
+   * Del item from list key.
+   */
+  int (*kb_remove_int_from_list) (kb_t, const char *, int);
 
   /* Utils */
   int (*kb_save) (kb_t);                /**< Save all kb content. */
   int (*kb_lnk_reset) (kb_t);           /**< Reset connection to KB. */
   int (*kb_flush) (kb_t, const char *); /**< Flush redis DB. */
   int (*kb_get_kb_index) (kb_t);        /**< Get kb index. */
-  int (*kb_remove_int_from_list) (kb_t, const char *, int);
 };
 
 /**
@@ -806,7 +809,7 @@ kb_get_kb_index (kb_t kb)
  * @param[in] name Key name of the list.
  * @param[in] value Value to remove from the list.
  *
- * @return kb_index on success, null on error.
+ * @return 0 on success, non-null on error.
  */
 static inline int
 kb_remove_int_from_list (kb_t kb, const char *name, int value)
