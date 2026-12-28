@@ -249,6 +249,85 @@ Ensure (hosts, gvm_hosts_new_with_max_handles_range_edge_cases)
   gvm_hosts_free (max_ipv6_host);
 }
 
+Ensure (hosts, gvm_hosts_count_with_max_rejects_invalid_input)
+{
+  size_t count = 42;
+
+  assert_that (gvm_hosts_count_with_max ("a.123", NULL, 2, &count),
+               is_equal_to (GVM_HOSTS_COUNT_INVALID));
+  assert_that (count, is_equal_to (42));
+  assert_that (gvm_hosts_count_with_max ("192.0.2.1", "a.123", 2, &count),
+               is_equal_to (GVM_HOSTS_COUNT_INVALID));
+  assert_that (count, is_equal_to (42));
+  assert_that (gvm_hosts_count_with_max ("192.0.2.1", NULL, 2, NULL),
+               is_equal_to (GVM_HOSTS_COUNT_INVALID));
+}
+
+Ensure (hosts, gvm_hosts_count_with_max_limits_include_expansion)
+{
+  size_t count = 42;
+
+  assert_that (
+    gvm_hosts_count_with_max ("192.0.2.1,192.0.2.1", NULL, 1, &count),
+    is_equal_to (GVM_HOSTS_COUNT_LIMIT_EXCEEDED));
+  assert_that (count, is_equal_to (42));
+  assert_that (
+    gvm_hosts_count_with_max ("192.0.2.1-192.0.2.4", "192.0.2.4", 3, &count),
+    is_equal_to (GVM_HOSTS_COUNT_LIMIT_EXCEEDED));
+  assert_that (count, is_equal_to (42));
+  assert_that (
+    gvm_hosts_count_with_max ("2001:db8::1-2001:db8::4", NULL, 3, &count),
+    is_equal_to (GVM_HOSTS_COUNT_LIMIT_EXCEEDED));
+  assert_that (count, is_equal_to (42));
+}
+
+Ensure (hosts, gvm_hosts_count_with_max_limits_exclude_expansion)
+{
+  size_t count = 42;
+
+  assert_that (
+    gvm_hosts_count_with_max ("192.0.2.1", "192.0.2.2-192.0.2.4", 2, &count),
+    is_equal_to (GVM_HOSTS_COUNT_LIMIT_EXCEEDED));
+  assert_that (count, is_equal_to (42));
+}
+
+Ensure (hosts, gvm_hosts_count_with_max_accepts_each_list_at_the_limit)
+{
+  size_t count = 42;
+
+  assert_that (
+    gvm_hosts_count_with_max ("192.0.2.1,192.0.2.2", NULL, 2, &count),
+    is_equal_to (GVM_HOSTS_COUNT_OK));
+  assert_that (count, is_equal_to (2));
+  assert_that (gvm_hosts_count_with_max ("192.0.2.1,192.0.2.2",
+                                         "192.0.2.2,192.0.2.3", 2, &count),
+               is_equal_to (GVM_HOSTS_COUNT_OK));
+  assert_that (count, is_equal_to (1));
+}
+
+Ensure (hosts, gvm_hosts_count_with_max_counts_unique_remaining_hosts)
+{
+  size_t count = 42;
+
+  assert_that (gvm_hosts_count_with_max ("Example.org,example.org,192.0.2.1",
+                                         "192.0.2.1", 3, &count),
+               is_equal_to (GVM_HOSTS_COUNT_OK));
+  assert_that (count, is_equal_to (1));
+  assert_that (gvm_hosts_count_with_max ("192.0.2.1", "192.0.2.1", 1, &count),
+               is_equal_to (GVM_HOSTS_COUNT_OK));
+  assert_that (count, is_equal_to (0));
+}
+
+Ensure (hosts, gvm_hosts_count_with_max_accepts_zero_as_unlimited)
+{
+  size_t count = 42;
+
+  assert_that (gvm_hosts_count_with_max ("192.0.2.1-192.0.2.4",
+                                         "192.0.2.2-192.0.2.5", 0, &count),
+               is_equal_to (GVM_HOSTS_COUNT_OK));
+  assert_that (count, is_equal_to (1));
+}
+
 // This is a macro so the line number below is clear on failure.
 #define ASSERT_HOST_EQUALS(hosts_var, i, string)                               \
   {                                                                            \
@@ -577,6 +656,19 @@ main (int argc, char **argv)
   add_test_with_context (suite, hosts, gvm_hosts_new_with_max_returns_success);
   add_test_with_context (suite, hosts,
                          gvm_hosts_new_with_max_handles_range_edge_cases);
+
+  add_test_with_context (suite, hosts,
+                         gvm_hosts_count_with_max_rejects_invalid_input);
+  add_test_with_context (suite, hosts,
+                         gvm_hosts_count_with_max_limits_include_expansion);
+  add_test_with_context (suite, hosts,
+                         gvm_hosts_count_with_max_limits_exclude_expansion);
+  add_test_with_context (
+    suite, hosts, gvm_hosts_count_with_max_accepts_each_list_at_the_limit);
+  add_test_with_context (
+    suite, hosts, gvm_hosts_count_with_max_counts_unique_remaining_hosts);
+  add_test_with_context (suite, hosts,
+                         gvm_hosts_count_with_max_accepts_zero_as_unlimited);
 
   add_test_with_context (suite, hosts, gvm_hosts_move_host_to_end);
   add_test_with_context (suite, hosts,
