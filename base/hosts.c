@@ -1093,25 +1093,25 @@ gvm_hosts_deduplicate (gvm_hosts_t *hosts)
 }
 
 /**
- * @brief Creates a new gvm_hosts_t structure and the associated hosts
- * objects from the provided hosts_str.
+ * @brief Parse a host specification with an optional expansion cap.
  *
- * @param[in] hosts_str The hosts string. A copy will be created of this within
- *                      the returned struct.
- * @param[in] max_hosts Max number of hosts in hosts_str. 0 means unlimited.
+ * @param[in] hosts_str  Hosts to parse.
+ * @param[in] max_hosts  Expansion cap before deduplication, or 0 for no cap.
+ * @param[out] out       Parsed collection, written only on success. Free it
+ *                       with @ref gvm_hosts_free.
  *
- * @return NULL if error or hosts_str contains more than max hosts. Otherwise, a
- * hosts structure that should be released using @ref gvm_hosts_free.
+ * @return Status of parsing and expansion.
  */
-gvm_hosts_t *
-gvm_hosts_new_with_max (const gchar *hosts_str, unsigned int max_hosts)
+static gvm_hosts_count_status_t
+hosts_new_with_max_status (const gchar *hosts_str, unsigned int max_hosts,
+                           gvm_hosts_t **out)
 {
   gvm_hosts_t *hosts;
   gchar **host_element, **split;
   gchar *str;
 
   if (hosts_str == NULL)
-    return NULL;
+    return GVM_HOSTS_COUNT_INVALID;
 
   /* Normalize separator: Transform newlines into commas. */
   hosts = gvm_hosts_init (hosts_str);
@@ -1199,7 +1199,7 @@ gvm_hosts_new_with_max (const gchar *hosts_str, unsigned int max_hosts)
                   {
                     g_strfreev (split);
                     gvm_hosts_free (hosts);
-                    return NULL;
+                    return GVM_HOSTS_COUNT_LIMIT_EXCEEDED;
                   }
                 host = gvm_host_new ();
                 host->type = HOST_TYPE_IPV4;
@@ -1249,7 +1249,7 @@ gvm_hosts_new_with_max (const gchar *hosts_str, unsigned int max_hosts)
                   {
                     g_strfreev (split);
                     gvm_hosts_free (hosts);
-                    return NULL;
+                    return GVM_HOSTS_COUNT_LIMIT_EXCEEDED;
                   }
                 host = gvm_host_new ();
                 host->type = HOST_TYPE_IPV6;
@@ -1279,14 +1279,14 @@ gvm_hosts_new_with_max (const gchar *hosts_str, unsigned int max_hosts)
           /* Invalid host string. */
           g_strfreev (split);
           gvm_hosts_free (hosts);
-          return NULL;
+          return GVM_HOSTS_COUNT_INVALID;
         }
       host_element++; /* move on to next element of split list */
       if (max_hosts > 0 && hosts->count > max_hosts)
         {
           g_strfreev (split);
           gvm_hosts_free (hosts);
-          return NULL;
+          return GVM_HOSTS_COUNT_LIMIT_EXCEEDED;
         }
     }
 
@@ -1299,6 +1299,29 @@ gvm_hosts_new_with_max (const gchar *hosts_str, unsigned int max_hosts)
 #ifdef __GLIBC__
   malloc_trim (0);
 #endif
+  *out = hosts;
+  return GVM_HOSTS_COUNT_OK;
+}
+
+/**
+ * @brief Creates a new gvm_hosts_t structure and the associated hosts
+ * objects from the provided hosts_str.
+ *
+ * @param[in] hosts_str The hosts string. A copy will be created of this within
+ *                      the returned struct.
+ * @param[in] max_hosts Max number of hosts in hosts_str. 0 means unlimited.
+ *
+ * @return NULL if error or hosts_str contains more than max hosts. Otherwise, a
+ * hosts structure that should be released using @ref gvm_hosts_free.
+ */
+gvm_hosts_t *
+gvm_hosts_new_with_max (const gchar *hosts_str, unsigned int max_hosts)
+{
+  gvm_hosts_t *hosts;
+
+  if (hosts_new_with_max_status (hosts_str, max_hosts, &hosts)
+      != GVM_HOSTS_COUNT_OK)
+    return NULL;
   return hosts;
 }
 
@@ -1583,39 +1606,26 @@ gvm_vhosts_exclude (gvm_host_t *host, const char *excluded_str)
 }
 
 /**
- * @brief Excludes a set of hosts provided as a string from a hosts collection.
- * Not to be used while iterating over the single hosts as it resets the
- * iterator.
+ * @brief Exclude hosts listed in a parsed collection.
  *
- * @param[in,out] hosts     The hosts collection from which to exclude.
- * @param[in] excluded_str  String of hosts to exclude.
- * @param[in] max_hosts     Max number of hosts in hosts_str. 0 means unlimited.
+ * Resets the iterator when the exclusion list is nonempty.
  *
- * @return Number of excluded hosts, -1 if error.
+ * @param[in,out] hosts       The hosts collection from which to exclude.
+ * @param[in] excluded_hosts  Borrowed collection of hosts to exclude.
+ *
+ * @return Number of excluded hosts.
  */
-int
-gvm_hosts_exclude_with_max (gvm_hosts_t *hosts, const char *excluded_str,
-                            unsigned int max_hosts)
+static size_t
+hosts_exclude_parsed (gvm_hosts_t *hosts, const gvm_hosts_t *excluded_hosts)
 {
   /**
    * Uses a hash table in order to exclude hosts in O(N+M) time.
    */
-  gvm_hosts_t *excluded_hosts;
   GHashTable *name_table;
   size_t excluded = 0, i;
 
-  if (hosts == NULL || excluded_str == NULL)
-    return -1;
-
-  excluded_hosts = gvm_hosts_new_with_max (excluded_str, max_hosts);
-  if (excluded_hosts == NULL)
-    return -1;
-
-  if (gvm_hosts_count (excluded_hosts) == 0)
-    {
-      gvm_hosts_free (excluded_hosts);
-      return 0;
-    }
+  if (excluded_hosts->count == 0)
+    return 0;
 
   /* Hash host values from excluded hosts list. */
   name_table = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
@@ -1655,6 +1665,35 @@ gvm_hosts_exclude_with_max (gvm_hosts_t *hosts, const char *excluded_str,
   hosts->removed += excluded;
   hosts->current = 0;
   g_hash_table_destroy (name_table);
+  return excluded;
+}
+
+/**
+ * @brief Excludes a set of hosts provided as a string from a hosts collection.
+ *
+ * Resets the iterator when the parsed exclusion list is nonempty.
+ *
+ * @param[in,out] hosts     The hosts collection from which to exclude.
+ * @param[in] excluded_str  String of hosts to exclude.
+ * @param[in] max_hosts     Expansion cap for excluded_str, or 0 for no cap.
+ *
+ * @return Number of excluded hosts, -1 if error.
+ */
+int
+gvm_hosts_exclude_with_max (gvm_hosts_t *hosts, const char *excluded_str,
+                            unsigned int max_hosts)
+{
+  gvm_hosts_t *excluded_hosts;
+  size_t excluded;
+
+  if (hosts == NULL || excluded_str == NULL)
+    return -1;
+
+  excluded_hosts = gvm_hosts_new_with_max (excluded_str, max_hosts);
+  if (excluded_hosts == NULL)
+    return -1;
+
+  excluded = hosts_exclude_parsed (hosts, excluded_hosts);
   gvm_hosts_free (excluded_hosts);
   return excluded;
 }
@@ -2133,6 +2172,55 @@ unsigned int
 gvm_hosts_count (const gvm_hosts_t *hosts)
 {
   return hosts ? hosts->count : 0;
+}
+
+/**
+ * @brief Count unique included hosts after applying exclusions.
+ *
+ * @param[in] hosts_str     Hosts to include.
+ * @param[in] exclude_str   Hosts to exclude, or NULL for no exclusions.
+ * @param[in] max_hosts     Maximum number of hosts expanded from each list.
+ *                          The cap applies independently to the include and
+ *                          exclude lists, before deduplication or exclusion.
+ *                          A value of 0 disables the cap.
+ * @param[out] count        Required count output, written only on success.
+ *
+ * @return Status of the count operation. A NULL count output returns
+ *         GVM_HOSTS_COUNT_INVALID.
+ */
+gvm_hosts_count_status_t
+gvm_hosts_count_with_max (const gchar *hosts_str, const gchar *exclude_str,
+                          unsigned int max_hosts, size_t *count)
+{
+  gvm_hosts_t *hosts;
+  gvm_hosts_count_status_t status;
+
+  if (count == NULL)
+    return GVM_HOSTS_COUNT_INVALID;
+
+  status = hosts_new_with_max_status (hosts_str, max_hosts, &hosts);
+  if (status != GVM_HOSTS_COUNT_OK)
+    return status;
+
+  if (exclude_str != NULL)
+    {
+      gvm_hosts_t *excluded_hosts;
+
+      status =
+        hosts_new_with_max_status (exclude_str, max_hosts, &excluded_hosts);
+      if (status != GVM_HOSTS_COUNT_OK)
+        {
+          gvm_hosts_free (hosts);
+          return status;
+        }
+
+      hosts_exclude_parsed (hosts, excluded_hosts);
+      gvm_hosts_free (excluded_hosts);
+    }
+
+  *count = hosts->count;
+  gvm_hosts_free (hosts);
+  return GVM_HOSTS_COUNT_OK;
 }
 
 /**

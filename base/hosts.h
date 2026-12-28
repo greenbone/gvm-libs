@@ -49,6 +49,16 @@ typedef struct gvm_host gvm_host_t;
 typedef struct gvm_vhost gvm_vhost_t;
 typedef struct gvm_hosts gvm_hosts_t;
 
+/**
+ * @brief Result of counting hosts in a specification.
+ */
+typedef enum
+{
+  GVM_HOSTS_COUNT_OK = 0,             /**< Count is available. */
+  GVM_HOSTS_COUNT_INVALID = -1,       /**< Invalid input. */
+  GVM_HOSTS_COUNT_LIMIT_EXCEEDED = -2 /**< A list exceeded the expansion cap. */
+} gvm_hosts_count_status_t;
+
 /* Data structures. */
 
 /**
@@ -155,6 +165,10 @@ gvm_hosts_reverse_lookup_unify_excluded (gvm_hosts_t *);
 
 unsigned int
 gvm_hosts_count (const gvm_hosts_t *);
+
+gvm_hosts_count_status_t
+gvm_hosts_count_with_max (const gchar *hosts_str, const gchar *exclude_str,
+                          unsigned int max_hosts, size_t *count);
 
 unsigned int
 gvm_hosts_removed (const gvm_hosts_t *);
