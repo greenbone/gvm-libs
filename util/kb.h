@@ -26,6 +26,8 @@
 #define KB_PATH_DEFAULT "/run/redis/redis.sock"
 #endif
 
+#define FEATURE_KB_LREM
+
 /**
  * @brief Possible type of a kb_item.
  */
@@ -210,6 +212,10 @@ struct kb_operations
    * under a given name.
    */
   int (*kb_del_items) (kb_t, const char *);
+  /**<
+   * Del item from list key.
+   */
+  int (*kb_remove_int_from_list) (kb_t, const char *, int);
 
   /* Utils */
   int (*kb_save) (kb_t);                /**< Save all kb content. */
@@ -794,6 +800,25 @@ kb_get_kb_index (kb_t kb)
   assert (kb->kb_ops->kb_get_kb_index);
 
   return kb->kb_ops->kb_get_kb_index (kb);
+}
+
+/**
+ * @brief Remove a single item from a redis list under the given key name
+ *
+ * @param[in] kb KB handle.
+ * @param[in] name Key name of the list.
+ * @param[in] value Value to remove from the list.
+ *
+ * @return 0 on success, non-null on error.
+ */
+static inline int
+kb_remove_int_from_list (kb_t kb, const char *name, int value)
+{
+  assert (kb);
+  assert (kb->kb_ops);
+  assert (kb->kb_ops->kb_remove_int_from_list);
+
+  return kb->kb_ops->kb_remove_int_from_list (kb, name, value);
 }
 
 #endif
